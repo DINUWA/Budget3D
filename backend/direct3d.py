@@ -52,7 +52,7 @@ def find_direct3d_dir() -> Path:
     local_dir = ROOT / "third_party/ComfyUI-Direct3D-V3"
     if (local_dir / "worker.py").is_file():
         return local_dir
-    if (DEFAULT_EXTERNAL_DIR / "worker.py").is_file():
+    if not (ROOT / "standalone.flag").exists() and (DEFAULT_EXTERNAL_DIR / "worker.py").is_file():
         return DEFAULT_EXTERNAL_DIR
     return local_dir
 
@@ -73,7 +73,7 @@ def find_python(d3d_dir: Path | None = None) -> Path:
     if env_py:
         return Path(env_py)
     base = d3d_dir or find_direct3d_dir()
-    return base / ".runtime/Scripts/python.exe"
+    return base / (".runtime/python.exe" if (base / ".runtime/python.exe").exists() else ".runtime/Scripts/python.exe")
 
 
 def _requested_stages(resolution: int, stage_mode: str) -> list[int]:

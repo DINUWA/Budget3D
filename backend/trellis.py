@@ -7,7 +7,7 @@ from collections import deque
 from pathlib import Path
 
 ROOT = Path(os.environ.get("BUDGET3D_TRELLIS_ROOT", Path(__file__).resolve().parents[1]))
-PYTHON = ROOT / "backend/.venv-trellis/Scripts/python.exe"
+PYTHON = ROOT / ("mesh-python/python.exe" if (ROOT / "standalone.flag").exists() else "backend/.venv-trellis/Scripts/python.exe")
 MODELS = ROOT / "third_party/ComfyUI/models"
 GLB_ENGINES = ("trellis2", "pixal3d", "pixal3d_multiview")
 

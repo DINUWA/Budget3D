@@ -78,7 +78,7 @@ def _run(job: Job):
         model = CKPT["turbo"] if params.get("model") == "turbo" else CKPT["idol"]
         if not model.exists():
             raise FileNotFoundError(
-                f"Checkpoint not found: {model}. Run scripts/setup.ps1 first.")
+                f"Checkpoint not found: {model}. Install the model in Model Management.")
 
         out_path = Path(__file__).resolve().parent.parent / "outputs" / f"{job.job_id}.ply"
         out_path.parent.mkdir(exist_ok=True)
@@ -102,6 +102,10 @@ def _run(job: Job):
         if params.get("seed") is not None:
             cmd += ["--seed", str(params["seed"])]
 
+        if (WEIGHTS_DIR / "idol/config.json").is_file():
+            cmd[3] = str(Path(__file__).with_name("managed_sample.py"))
+            if params.get("model") == "turbo":
+                cmd += ["--lora", str(WEIGHTS_DIR / "idol_turbo_lora.safetensors")]
         _set_stage(job, "preprocessing", 0.03)
         job._proc = subprocess.Popen(
             cmd, cwd=REPO_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

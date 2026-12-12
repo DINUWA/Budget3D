@@ -637,6 +637,8 @@ def list_models():
 def install_model(model_id: str):
     try:
         task = model_manager.start_install(model_id)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
     except KeyError as exc:
         raise HTTPException(404, str(exc))
     return {"ok": True, "task": task.snapshot()}

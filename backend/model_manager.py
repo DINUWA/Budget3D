@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import tempfile
 import struct
 import threading
 import time
@@ -49,9 +53,30 @@ def _model_specs() -> list[dict]:
     w_dir = pipeline_mod.WEIGHTS_DIR
     m_dir = trellis.MODELS
     d3d_dir = direct3d.find_models_dir()
+    def resource(repo, name, directory):
+        return {"label": name, "path": directory / name,
+                "url": f"https://huggingface.co/{repo}/resolve/main/{name}"}
+
+    dino = w_dir / "dinov3/vith16plus_lvd1689m"
     return [
         {
+            "id": "budget3d_shared",
+            "category": "3DGS Model",
+            "name": "Idol shared models",
+            "description": "DINOv3, FLUX.2 VAE, BiRefNet and Idol network weights for both presets.",
+            "files": [
+                *[resource("speridlabs/idol", name, w_dir / "idol") for name in
+                  ("config.json", "birefnet.safetensors", "decoder.safetensors",
+                   "decoder_gs.safetensors", "denoiser.safetensors")],
+                *[resource("black-forest-labs/FLUX.2-klein-4B", name, w_dir / "flux") for name in
+                  ("vae/config.json", "vae/diffusion_pytorch_model.safetensors")],
+                *[{"label": "DINOv3 " + name, "path": dino / name, "convert": True}
+                  for name in ("config.json", "preprocessor_config.json", "model.safetensors")],
+            ],
+        },
+        {
             "id": "budget3d_idol",
+            "requires": ["budget3d_shared"],
             "name": "Budget3D Idol",
             "category": "3DGS Model",
             "description": "High & Medium quality 3D Gaussian Splat model (~1.5 GB).",
@@ -72,10 +97,16 @@ def _model_specs() -> list[dict]:
         },
         {
             "id": "budget3d_turbo",
+            "requires": ["budget3d_shared"],
             "name": "Budget3D Idol-Turbo",
             "category": "3DGS Model",
             "description": "Fast 5-step Gaussian Splat model for Low / Custom presets (~1.5 GB).",
             "files": [
+                {
+                    "label": "idol_turbo_lora.safetensors",
+                    "path": w_dir / "idol_turbo_lora.safetensors",
+                    "url": "https://huggingface.co/speridlabs/idol-turbo/resolve/main/idol_turbo_lora.safetensors",
+                },
                 {
                     "label": "budget3d_idol_turbo.safetensors",
                     "path": w_dir / "budget3d_idol_turbo.safetensors",
@@ -284,8 +315,10 @@ def list_models() -> list[dict]:
                 "size_bytes": size,
             })
         total_files = len(spec["files"])
-        installed = installed_count == total_files
-        partial = 0 < installed_count < total_files
+        deps_ready = all(item["path"].is_file() for dep in spec.get("requires", [])
+                         for item in _find_spec(dep)["files"])
+        installed = installed_count == total_files and deps_ready
+        partial = installed_count > 0 and not installed
         with TASKS_LOCK:
             task = TASKS.get(spec["id"])
             task_snap = task.snapshot() if task else None
@@ -331,6 +364,8 @@ def _download_file(
                     out.write(chunk)
                     done += len(chunk)
                     on_progress(done, total)
+        if not done or (total and done != total):
+            raise RuntimeError("Incomplete download")
         tmp.replace(dest)
     except Exception:
         if tmp.exists():
@@ -431,6 +466,23 @@ def _install_spec_files(spec: dict, task: InstallTask, step_offset: float, step_
                     task.message = f"Downloading {lbl} ({done // 1048576} MB)…"
 
             _download_file(item["url"], dest, task._cancel, report)
+        elif item.get("convert"):
+            task.status = "installing"
+            task.message = "Downloading and converting DINOv3…"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest.parent.parent) as tmp:
+                cmd = [sys.executable, "-X", "utf8", "scripts/convert_dinov3_to_hf.py",
+                       "--model-name", dest.parent.name, "--save-dir", tmp]
+                env = dict(os.environ, HF_HUB_OFFLINE="0", HF_HUB_CACHE=str(Path(tmp) / "hub"))
+                with subprocess.Popen(cmd, cwd=pipeline_mod.REPO_DIR, env=env) as proc:
+                    while proc.poll() is None:
+                        if task._cancel.wait(0.3):
+                            proc.kill()
+                            raise RuntimeError("Cancelled")
+                    if proc.returncode:
+                        raise RuntimeError("DINOv3 conversion failed. Check network and free disk space.")
+                for name in ("config.json", "preprocessor_config.json", "model.safetensors"):
+                    (Path(tmp) / dest.parent.name / name).replace(dest.parent / name)
         elif "repack" in item:
             task.status = "installing"
             repack_cfg = item["repack"]
@@ -461,6 +513,8 @@ def start_install(model_id: str) -> InstallTask:
         raise KeyError(f"Unknown model: {model_id}")
 
     with TASKS_LOCK:
+        if any(t.model_id != model_id and t.status in ("downloading", "installing") for t in TASKS.values()):
+            raise RuntimeError("Wait for the current model installation to finish.")
         existing = TASKS.get(model_id)
         if existing and existing.status in ("downloading", "installing"):
             return existing
@@ -506,7 +560,7 @@ def uninstall_model(model_id: str) -> dict:
         raise KeyError(f"Unknown model: {model_id}")
     with TASKS_LOCK:
         task = TASKS.get(model_id)
-        if task and task.status in ("downloading", "installing"):
+        if any(t.status in ("downloading", "installing") for t in TASKS.values()):
             raise RuntimeError("Cannot uninstall while installation is in progress.")
         TASKS.pop(model_id, None)
 

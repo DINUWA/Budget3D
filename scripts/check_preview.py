@@ -14,3 +14,7 @@ health = app.health()
 assert health["ok"] and health["repo_ok"]
 assert set(health["weights_present"].values()) == {"False"}
 print("Backend", app.app.version, "Torch", torch.__version__, health["weights_present"])
+for engine in ("trellis2", "pixal3d", "pixal3d_multiview", "direct3d_v3"):
+    assert health["engines"][engine]["runtime_ready"], engine
+    assert not health["engines"][engine]["ready"], engine
+    print(engine, "runtime ready, no weights")

@@ -7,7 +7,15 @@ $Archive = "$Stage\Studio.7z"
 if (Test-Path $Archive) { throw 'Use a fresh staging directory' }
 Push-Location "$Stage\app"
 try {
-    & $Zip a -t7z -mx=1 -mmt=4 -bso0 $Archive '.\*'
+    $Manifest = Join-Path $Stage 'files.txt'
+    $Root = (Get-Location).Path
+    $Files = [IO.Directory]::EnumerateFiles($Root,'*','AllDirectories')
+    $Names = foreach($Path in $Files) {
+        if($Path -match '\.(safetensors|ckpt|pt)$'){throw "Unexpected model $Path"}
+        $Path.Substring($Root.Length + 1)
+    }
+    [IO.File]::WriteAllLines($Manifest,[string[]]$Names,[Text.Encoding]::Unicode)
+    & $Zip a -t7z -mx=1 -mmt=8 -bso0 $Archive '.\*'
     if ($LASTEXITCODE) { throw 'Packaging failed' }
     & $Zip t -bso0 $Archive
     if ($LASTEXITCODE) { throw 'Archive check failed' }
