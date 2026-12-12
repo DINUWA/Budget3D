@@ -12,6 +12,8 @@ import time
 from collections import deque
 from pathlib import Path
 
+import storage_paths as storage
+
 import trellis
 
 ROOT = trellis.ROOT
@@ -61,6 +63,8 @@ def find_models_dir(d3d_dir: Path | None = None) -> Path:
     env_models = os.environ.get("BUDGET3D_DIRECT3D_MODELS")
     if env_models:
         return Path(env_models)
+    if storage.CUSTOM:
+        return storage.DATA / "models/Direct3D-V3"
     local_models = ROOT / "third_party/ComfyUI/models/Direct3D-V3"
     if (local_models / "model_index.json").is_file():
         return local_models
@@ -214,7 +218,7 @@ def run(job) -> None:
     tail: deque[str] = deque(maxlen=20)
     started = time.monotonic()
     p = job.params
-    output = Path(p.get("_output_dir", ROOT / "outputs")) / f"{job.job_id}.glb"
+    output = Path(p.get("_output_dir", storage.storage_path("outputs", ROOT / "outputs"))) / f"{job.job_id}.glb"
     log_path = output.with_suffix(".log")
 
     try:

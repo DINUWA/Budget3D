@@ -32,6 +32,8 @@ import shutil
 import json
 from pathlib import Path
 
+import storage_paths as storage
+
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -54,8 +56,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-OUTPUTS_DIR = Path(__file__).resolve().parent.parent / "outputs"
-UPLOADS_DIR = Path(__file__).resolve().parent.parent / "uploads"
+OUTPUTS_DIR = storage.OUTPUTS
+UPLOADS_DIR = storage.UPLOADS
 JOBS: dict[str, pipeline_mod.Job] = {}
 EXPORTS = ExportManager(OUTPUTS_DIR / "exports")
 
@@ -197,6 +199,7 @@ def health():
         "gpu": {k: g[k] for k in ("name", "vram_gb", "recommended_preset")},
         "repo_ok": repo_ok,
         "weights_present": weights,
+        "model_directory": str(storage.DATA / "models") if storage.CUSTOM else None,
         "engines": {
             "trellis2": trellis.status(),
             "pixal3d": trellis.engine_status("pixal3d"),
@@ -292,7 +295,7 @@ def generate(
             400, f"Not enough VRAM ({g['vram_gb']} GB) for this quality setting.")
 
     job_id = uuid.uuid4().hex[:12]
-    UPLOADS_DIR.mkdir(exist_ok=True)
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     extra_params = {"_output_dir": str(OUTPUTS_DIR)}
 
     if engine == "pixal3d_multiview":
@@ -372,9 +375,9 @@ def refine_mesh(
         seed = random.randint(0, 2_147_483_647)
 
     job_id = uuid.uuid4().hex[:12]
-    UPLOADS_DIR.mkdir(exist_ok=True)
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     refine_inputs = UPLOADS_DIR / "refine_inputs"
-    refine_inputs.mkdir(exist_ok=True)
+    refine_inputs.mkdir(parents=True, exist_ok=True)
 
     coarse_name = Path(mesh.filename or "coarse.glb").name
     coarse_path = refine_inputs / f"{job_id}_coarse{mesh_ext}"
@@ -562,8 +565,8 @@ def _register_ply_job(job_id: str, path: Path, restored: bool = True) -> None:
 
 @app.get("/api/assets")
 def list_assets():
-    OUTPUTS_DIR.mkdir(exist_ok=True)
-    UPLOADS_DIR.mkdir(exist_ok=True)
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     assets = []
     for path in OUTPUTS_DIR.iterdir():
         if path.is_file() and path.suffix.lower() in ALLOWED_MODEL_EXTS:
@@ -600,7 +603,7 @@ def upload_asset(file: UploadFile = File(...)):
         raise HTTPException(422, f"Unsupported asset format: {ext}")
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(orig_name).stem).strip("._") or "asset"
     dest_name = f"{stem[:40]}_{uuid.uuid4().hex[:6]}{ext}"
-    UPLOADS_DIR.mkdir(exist_ok=True)
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     dest = UPLOADS_DIR / dest_name
     with dest.open("wb") as handle:
         shutil.copyfileobj(file.file, handle)

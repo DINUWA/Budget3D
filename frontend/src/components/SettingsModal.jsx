@@ -239,6 +239,11 @@ export default function SettingsModal({
                 </div>
               )}
 
+              {backend?.model_directory && (
+                <div className="model-card-desc" style={{ overflowWrap: "anywhere", userSelect: "text" }}>
+                  Model folder · {backend.model_directory}
+                </div>
+              )}
               <div className="model-list">
                 {models.map((m) => {
                   const busy =

@@ -55,3 +55,20 @@ checks in an isolated folder on the build host. The test installer disabled
 registry and shortcut writes. Its uninstaller removed the packaged payload
 and kept the test user file. The in-place test left the uninstaller itself
 and the marker. This test did not use a clean OS.
+
+## Phase 2 storage in new builds
+
+Fresh standalone installations use %LOCALAPPDATA%\Budget3D Studio\Data.
+Model Management shows the models directory. The budget3d, mesh and
+Direct3D-V3 subfolders separate the engine downloads. Uploads, outputs,
+the Hub cache and mesh conversion cache also use the data root.
+
+If an earlier standalone installation already has a model, upload, output
+or hub directory, it keeps its original layout. No files are moved or deleted.
+Development and older portable launches keep their previous defaults.
+BUDGET3D_DATA_DIR can explicitly select a data root before launch. This
+changes lookup paths without migrating data. BUDGET3D_DIRECT3D_MODELS
+continues to override the Direct3D-V3 model path when set.
+
+Run node --test frontend/tests/storage.test.cjs and the Python unittest
+suite in backend/tests before building. The Phase 1 installer is unchanged.

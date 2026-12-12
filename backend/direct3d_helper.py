@@ -7,6 +7,8 @@ import os
 import sys
 from pathlib import Path
 
+import storage_paths as storage
+
 ROOT = Path(os.environ.get("BUDGET3D_TRELLIS_ROOT", Path(__file__).resolve().parents[1]))
 COMFY = ROOT / "third_party/ComfyUI"
 
@@ -84,7 +86,7 @@ def cmd_prep(args: argparse.Namespace) -> None:
             im.save(args.image_out)
             result["bg_removed"] = False
         elif args.remove_bg:
-            bg_path = COMFY / "models/background_removal/birefnet.safetensors"
+            bg_path = storage.mesh_models(ROOT) / "background_removal/birefnet.safetensors"
             if not bg_path.is_file():
                 raise FileNotFoundError(f"BiRefNet model not found: {bg_path}")
             bg_sd, _ = _load_checkpoint(bg_path)

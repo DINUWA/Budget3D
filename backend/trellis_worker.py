@@ -8,6 +8,8 @@ import sys
 import time
 from pathlib import Path
 
+import storage_paths as storage
+
 ROOT = Path(__file__).resolve().parents[1]
 COMFY = ROOT / "third_party/ComfyUI"
 
@@ -40,7 +42,7 @@ def run(options):
         sys.argv += ["--highvram"]
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
-    os.environ["TORCH_HOME"] = str(ROOT / ".runtime-cache/torch")
+    os.environ["TORCH_HOME"] = str(storage.DATA / ".runtime-cache/torch")
     import comfy.options
     comfy.options.enable_args_parsing()
     import torch
@@ -79,7 +81,7 @@ def run(options):
     if options.engine == "trellis2" and options.resolution not in (512, 1024):
         raise ValueError("TRELLIS.2 only supports 512 or 1024 resolution")
 
-    models = COMFY / "models"
+    models = storage.mesh_models(ROOT)
 
     class TrellisLinearOps(comfy.ops.manual_cast):
         # Adopt the tensors read from disk instead of allocating a second full

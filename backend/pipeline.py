@@ -22,8 +22,10 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import storage_paths as storage
+
 REPO_DIR = Path(__file__).resolve().parent.parent / "third_party" / "Budget3D"
-WEIGHTS_DIR = REPO_DIR / "weights"
+WEIGHTS_DIR = storage.IDOL
 
 CKPT = {
     "idol": WEIGHTS_DIR / "budget3d_idol.safetensors",
@@ -80,8 +82,8 @@ def _run(job: Job):
             raise FileNotFoundError(
                 f"Checkpoint not found: {model}. Install the model in Model Management.")
 
-        out_path = Path(__file__).resolve().parent.parent / "outputs" / f"{job.job_id}.ply"
-        out_path.parent.mkdir(exist_ok=True)
+        out_path = storage.OUTPUTS / f"{job.job_id}.ply"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
 
         cmd = [
             (str(REPO_DIR.parent.parent / "backend" / ".venv" / "Scripts" / "python.exe")

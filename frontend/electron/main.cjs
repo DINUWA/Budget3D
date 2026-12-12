@@ -8,6 +8,8 @@ const isDev = !app.isPackaged;
 const portableRoot = path.join(process.resourcesPath, "studio");
 const portablePython = path.join(portableRoot, "python", "python.exe");
 const portable = !isDev && fs.existsSync(portablePython);
+const standalone = portable && fs.existsSync(path.join(portableRoot, "standalone.flag"));
+const dataDir = standalone ? require("./storage.cjs")(portableRoot, process.env) : "";
 const API_URL = "http://127.0.0.1:" + (portable ? 8643 : 8642);
 const DEV_URL = process.env.VITE_DEV_SERVER_URL || "http://localhost:5173";
 
@@ -35,8 +37,9 @@ function startBackend() {
   console.log("[main] Starting backend:", exePath);
   backendProc = spawn(exePath, portable ? [path.join(portableRoot, "backend", "app.py")] : [], {
     cwd: portable ? portableRoot : path.dirname(exePath),
-    env: portable ? { ...process.env, BUDGET3D_PORT: "8643", HF_HUB_CACHE: path.join(portableRoot, "hub"), HF_HUB_OFFLINE: "1", PYTHONNOUSERSITE: "1", PYTHONPATH: "",
-      BUDGET3D_TRELLIS_ROOT: fs.existsSync(path.join(portableRoot, "standalone.flag")) ? portableRoot : path.resolve(process.resourcesPath, "..", "..") } : process.env,
+    env: portable ? { ...process.env, BUDGET3D_PORT: "8643", HF_HUB_CACHE: path.join(dataDir || portableRoot, "hub"),
+      ...(dataDir ? { BUDGET3D_DATA_DIR: dataDir } : {}), HF_HUB_OFFLINE: "1", PYTHONNOUSERSITE: "1", PYTHONPATH: "",
+      BUDGET3D_TRELLIS_ROOT: standalone ? portableRoot : path.resolve(process.resourcesPath, "..", "..") } : process.env,
     stdio: "pipe",
     windowsHide: true,
   });

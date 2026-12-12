@@ -12,6 +12,8 @@ import time
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import storage_paths as storage
 from typing import Callable
 
 import direct3d
@@ -380,7 +382,7 @@ def _ensure_repack_source(
     on_progress: Callable[[int, int | None], None],
 ) -> Path:
     if origin == "trellis1":
-        local = trellis.ROOT / ".runtime-cache/trellis" / filename
+        local = storage.storage_path(".runtime-cache/trellis", trellis.ROOT / ".runtime-cache/trellis") / filename
         url = f"{HF_TRELLIS1}/{filename}"
     else:
         local = trellis.ROOT / "TRELLIS.2/ckpts" / filename

@@ -6,9 +6,11 @@ import threading
 from collections import deque
 from pathlib import Path
 
+import storage_paths as storage
+
 ROOT = Path(os.environ.get("BUDGET3D_TRELLIS_ROOT", Path(__file__).resolve().parents[1]))
 PYTHON = ROOT / ("mesh-python/python.exe" if (ROOT / "standalone.flag").exists() else "backend/.venv-trellis/Scripts/python.exe")
-MODELS = ROOT / "third_party/ComfyUI/models"
+MODELS = storage.mesh_models(ROOT)
 GLB_ENGINES = ("trellis2", "pixal3d", "pixal3d_multiview")
 
 COMMON_WEIGHTS = [
@@ -48,7 +50,7 @@ def engine_status(engine="trellis2"):
         "resolutions": [512, 1024, 1536] if is_pixal else [512, 1024],
         "texture_sizes": [1024, 2048, 4096],
         "precision": "int8_convrot" if is_pixal else "bf16",
-        "local_weights": str(ROOT / "TRELLIS.2"),
+        "local_weights": str(MODELS),
     }
 
 
@@ -72,7 +74,7 @@ def run(job):
     from pipeline import GPU_LOCK
     acquired = False
     tail = deque(maxlen=16)
-    output = Path(job.params.get("_output_dir", ROOT / "outputs")) / f"{job.job_id}.glb"
+    output = Path(job.params.get("_output_dir", storage.storage_path("outputs", ROOT / "outputs"))) / f"{job.job_id}.glb"
     log = output.with_suffix(".log")
     try:
         while not job._cancel.is_set():
@@ -83,7 +85,7 @@ def run(job):
             return
         p = job.params
         engine = p.get("engine", "trellis2")
-        output.parent.mkdir(exist_ok=True)
+        output.parent.mkdir(parents=True, exist_ok=True)
         cmd = [str(PYTHON), "-u", "-X", "utf8", "-X", "faulthandler", str(ROOT / "backend/trellis_worker.py"),
                "--engine", engine, "--output", str(output),
                "--resolution", str(p["resolution"]), "--texture-size", str(p["texture_size"]),
