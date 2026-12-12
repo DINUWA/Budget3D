@@ -1,0 +1,194 @@
+export const API = window.budget3d?.apiUrl || "http://127.0.0.1:8642";
+
+export function assetUrl(pathOrUrl) {
+  if (!pathOrUrl) return "";
+  if (/^https?:\/\//i.test(pathOrUrl) || pathOrUrl.startsWith("blob:") || pathOrUrl.startsWith("data:")) {
+    return pathOrUrl;
+  }
+  return `${API}${pathOrUrl.startsWith("/") ? "" : "/"}${pathOrUrl}`;
+}
+
+export async function listAssets() {
+  const r = await fetch(`${API}/api/assets`);
+  if (!r.ok) throw new Error("Failed to load cached assets");
+  const data = await r.json();
+  return data.assets || [];
+}
+
+export async function uploadAsset(file) {
+  const form = new FormData();
+  form.append("file", file);
+  const r = await fetch(`${API}/api/assets/upload`, { method: "POST", body: form });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Asset upload failed");
+  }
+  const data = await r.json();
+  return data.asset;
+}
+
+export async function deleteAsset(scope, filename) {
+  const r = await fetch(`${API}/api/assets/${encodeURIComponent(scope)}/${encodeURIComponent(filename)}`, {
+    method: "DELETE",
+  });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Delete failed");
+  }
+  return r.json();
+}
+
+export async function fetchAssetAsFile(url, fallbackName = "asset.png", fallbackType = "image/png") {
+  const r = await fetch(assetUrl(url));
+  if (!r.ok) throw new Error("Failed to read cached asset");
+  const blob = await r.blob();
+  const type = blob.type && blob.type !== "application/octet-stream" ? blob.type : fallbackType;
+  return new File([blob], fallbackName, { type });
+}
+
+export async function getHealth() {
+  const r = await fetch(`${API}/api/health`);
+  return r.json();
+}
+
+export async function getGpu() {
+  const r = await fetch(`${API}/api/gpu`);
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(e.error || "GPU API error");
+  }
+  return r.json();
+}
+
+export async function startGenerate(input, params) {
+  const form = new FormData();
+  if (params.engine === "pixal3d_multiview") {
+    for (const view of ["front", "left", "back", "right"]) {
+      if (input?.[view]) form.append(view, input[view]);
+    }
+  } else {
+    form.append("image", input);
+  }
+  form.append("quality", params.quality);
+  form.append("budget", params.budget);
+  form.append("mode", params.mode);
+  form.append("fast", params.fast);
+  for (const key of ["engine", "resolution", "texture_size", "offload", "steps", "target_faces", "remove_bg", "smooth_normals", "clean_surface"]) {
+    if (params[key] !== undefined) form.append(key, params[key]);
+  }
+  if (params.engine !== "trellis2" && params.fov !== null && params.fov !== undefined && params.fov !== "") {
+    form.append("fov", params.fov);
+  }
+  if (params.seed !== null && params.seed !== undefined && params.seed !== "") {
+    form.append("seed", params.seed);
+  }
+  const r = await fetch(`${API}/api/generate`, { method: "POST", body: form });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Generate failed");
+  }
+  return r.json();
+}
+
+export async function startRefine(meshFile, colorImageFile, clayImageFile, params) {
+  const form = new FormData();
+  form.append("mesh", meshFile);
+  if (colorImageFile) form.append("color_image", colorImageFile);
+  if (clayImageFile) form.append("clay_image", clayImageFile);
+  for (const key of [
+    "resolution",
+    "stage_mode",
+    "steps",
+    "guidance",
+    "guidance_mode",
+    "accel_mode",
+    "max_tokens",
+    "target_faces",
+    "sharp_edges",
+    "clean_coarse",
+    "smooth_normals",
+    "remove_bg",
+  ]) {
+    if (params[key] !== undefined && params[key] !== null) {
+      form.append(key, params[key]);
+    }
+  }
+  if (params.seed !== null && params.seed !== undefined && params.seed !== "") {
+    form.append("seed", params.seed);
+  }
+  const r = await fetch(`${API}/api/refine`, { method: "POST", body: form });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Mesh refinement failed");
+  }
+  return r.json();
+}
+
+export async function generateGreyClay(colorImageFile, prompt) {
+  const form = new FormData();
+  form.append("image", colorImageFile);
+  if (prompt) form.append("prompt", prompt);
+  const r = await fetch(`${API}/api/refine/generate-clay`, { method: "POST", body: form });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Grey Clay generation failed");
+  }
+  return r.blob();
+}
+
+export async function jobStatus(jobId) {
+  const r = await fetch(`${API}/api/jobs/${jobId}`);
+  if (!r.ok) throw new Error("Job lookup failed");
+  return r.json();
+}
+
+export function resultUrl(jobId, ext = "ply") {
+  return `${API}/api/results/${jobId}.${ext}`;
+}
+
+export async function cancelJob(jobId) {
+  await fetch(`${API}/api/jobs/${jobId}`, { method: "DELETE" });
+}
+
+async function exportRequest(path, options) {
+  const r = await fetch(`${API}/api/exports${path}`, options);
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Mesh export request failed");
+  }
+  return r.json();
+}
+
+export function startMeshExport(jobId, settings) {
+  return exportRequest("", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ job_id: jobId, ...settings }),
+  });
+}
+
+export const meshExportStatus = (id) => exportRequest(`/${id}`);
+export const cancelMeshExport = (id) => exportRequest(`/${id}`, { method: "DELETE" });
+export const meshDownloadUrl = (id) => `${API}/api/exports/${id}/download`;
+
+async function modelRequest(path, options) {
+  const r = await fetch(`${API}/api/models${path}`, options);
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Model management request failed");
+  }
+  return r.json();
+}
+
+export async function listModels() {
+  const data = await modelRequest("");
+  return data.models || [];
+}
+
+export const installModel = (modelId) =>
+  modelRequest(`/${encodeURIComponent(modelId)}/install`, { method: "POST" });
+
+export const cancelModelInstall = (modelId) =>
+  modelRequest(`/${encodeURIComponent(modelId)}/cancel`, { method: "POST" });
+
+export const uninstallModel = (modelId) =>
+  modelRequest(`/${encodeURIComponent(modelId)}`, { method: "DELETE" });

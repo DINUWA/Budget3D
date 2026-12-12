@@ -1,0 +1,41 @@
+# Python
+backend/.venv/
+backend/.venv-trellis/
+backend/.trellis-ready.json
+.runtime-cache/
+TRELLIS.2/
+__pycache__/
+*.pyc
+
+# Third-party model code + weights (setup.ps1 downloads)
+third_party/
+
+# Runtime artifacts
+outputs/
+uploads/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+frontend/release/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Generated packages, model caches and local reference images
+/backend/build/
+/backend/dist/
+/Budget3D Studio/
+/releases/
+/models/
+/test_images/
+/*.png
+.env
+.env.*
+*.pem
+*.pfx
+*.safetensors
+*.ckpt
+*.pt
+*.pth

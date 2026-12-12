@@ -1,0 +1,671 @@
+"""Budget3D Studio backend - FastAPI service.
+
+Runs on 127.0.0.1:8642 and is consumed by the Electron/React frontend.
+Endpoints:
+  GET    /api/health          - backend + CUDA + weights status
+  GET    /api/gpu             - GPU name, VRAM, recommended quality preset
+  POST   /api/generate        - multipart image + params -> job_id
+  GET    /api/jobs/{job_id}   - job status/progress
+  DELETE /api/jobs/{job_id}   - cancel/remove job
+  GET    /api/results/{job_id}.ply - the generated 3D model
+  POST   /api/exports - start a multi-view TSDF + UV export
+  GET    /api/exports/{export_id} - export progress
+  DELETE /api/exports/{export_id} - cancel an export
+  GET    /api/exports/{export_id}/download - textured GLB or OBJ ZIP
+"""
+
+from __future__ import annotations
+
+import sys
+import os
+
+# Windows redirected output otherwise uses the local code page. The sampler
+# emits Unicode progress bars, which must not abort generation when logged.
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+import uuid
+import random
+import re
+import shutil
+import json
+from pathlib import Path
+
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
+from typing import Literal
+
+import direct3d
+import gpu as gpu_mod
+import model_manager
+import pipeline as pipeline_mod
+import trellis
+from export_jobs import ExportManager
+
+app = FastAPI(title="Budget3D Studio", version="0.1.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],          # local-only service; the Electron app is the client
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+OUTPUTS_DIR = Path(__file__).resolve().parent.parent / "outputs"
+UPLOADS_DIR = Path(__file__).resolve().parent.parent / "uploads"
+JOBS: dict[str, pipeline_mod.Job] = {}
+EXPORTS = ExportManager(OUTPUTS_DIR / "exports")
+
+ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+ALLOWED_MODEL_EXTS = {".glb", ".ply"}
+ALLOWED_REFINE_MESH_EXTS = {".glb", ".obj", ".ply"}
+GLB_ENGINES = (*trellis.GLB_ENGINES, "direct3d_v3")
+ASSET_MEDIA_TYPES = {
+    ".glb": "model/gltf-binary",
+    ".ply": "application/octet-stream",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+def _safe_asset_path(scope: str, filename: str) -> Path:
+    if scope not in ("outputs", "uploads"):
+        raise HTTPException(404, "Unknown asset scope")
+    if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+        raise HTTPException(400, "Invalid filename")
+    base = (OUTPUTS_DIR if scope == "outputs" else UPLOADS_DIR).resolve()
+    target = (base / filename).resolve()
+    if target.parent != base:
+        raise HTTPException(400, "Invalid asset path")
+    return target
+
+
+def _read_json_meta(path: Path) -> dict:
+    meta_path = path.with_suffix(".json")
+    if not meta_path.exists():
+        return {}
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (ValueError, OSError):
+        return {}
+
+
+def _find_input_image(stem: str) -> str | None:
+    if UPLOADS_DIR.exists():
+        for ext in (".png", ".webp", ".jpg", ".jpeg"):
+            direct = UPLOADS_DIR / f"{stem}{ext}"
+            if direct.is_file():
+                return f"/api/assets/file/uploads/{direct.name}"
+            front = UPLOADS_DIR / f"{stem}_front{ext}"
+            if front.is_file():
+                return f"/api/assets/file/uploads/{front.name}"
+    if OUTPUTS_DIR.exists():
+        legacy = OUTPUTS_DIR / f"{stem}_input.png"
+        if legacy.is_file():
+            return f"/api/assets/file/outputs/{legacy.name}"
+    return None
+
+
+def _build_asset_entry(scope: str, path: Path) -> dict | None:
+    ext = path.suffix.lower()
+    if ext not in ASSET_MEDIA_TYPES:
+        return None
+    stat = path.stat()
+    meta = _read_json_meta(path) if scope == "outputs" else {}
+    if ext in ALLOWED_IMAGE_EXTS:
+        asset_type = "image"
+        engine = "upload"
+        job_id = None
+        input_image_url = f"/api/assets/file/{scope}/{path.name}"
+    else:
+        asset_type = "mesh" if ext == ".glb" else "splat"
+        engine = meta.get("engine") or (
+            "upload" if scope == "uploads" else ("budget3d" if ext == ".ply" else "trellis2")
+        )
+        job_id = path.stem if scope == "outputs" else (f"upload_{path.stem}" if ext == ".ply" else None)
+        input_image_url = _find_input_image(path.stem) if scope == "outputs" else None
+    return {
+        "id": f"{scope}:{path.name}",
+        "scope": scope,
+        "filename": path.name,
+        "name": path.stem,
+        "type": asset_type,
+        "format": ext.lstrip("."),
+        "engine": engine,
+        "job_id": job_id,
+        "size_bytes": stat.st_size,
+        "created_at": stat.st_mtime,
+        "url": f"/api/assets/file/{scope}/{path.name}",
+        "input_image_url": input_image_url,
+        "settings": meta,
+    }
+
+
+def _restore_jobs() -> None:
+    """Re-register previously generated .ply results so they survive a restart.
+
+    Every outputs/*.ply becomes a finished job again. Mesh exports use a
+    separate cache keyed by source content, settings and exporter code.
+    """
+    for ply_path in sorted(OUTPUTS_DIR.glob("*.ply")):
+        job_id = ply_path.stem
+        if job_id in JOBS:
+            continue
+        job = pipeline_mod.Job(job_id=job_id, params={"restored": True})
+        job.status = "done"
+        job.output_path = ply_path
+        JOBS[job_id] = job
+    for glb_path in sorted(OUTPUTS_DIR.glob("*.glb")):
+        metadata = glb_path.with_suffix(".json")
+        if not metadata.exists():
+            continue
+        try:
+            params = json.loads(metadata.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            continue
+        if params.get("engine") not in GLB_ENGINES:
+            continue
+        job = pipeline_mod.Job(job_id=glb_path.stem, params=params)
+        job.status, job.progress, job.output_path = "done", 1.0, glb_path
+        JOBS[job.job_id] = job
+
+
+@app.on_event("startup")
+def restore() -> None:
+    _restore_jobs()
+
+
+@app.on_event("shutdown")
+def stop_workers():
+    EXPORTS.shutdown()
+
+
+@app.get("/api/health")
+def health():
+    g = gpu_mod.gpu_info()
+    weights = {name: str(path.exists()) for name, path in pipeline_mod.CKPT.items()}
+    repo_ok = pipeline_mod.REPO_DIR.exists()
+    return {
+        "ok": True,
+        "cuda_available": g["available"],
+        "gpu": {k: g[k] for k in ("name", "vram_gb", "recommended_preset")},
+        "repo_ok": repo_ok,
+        "weights_present": weights,
+        "engines": {
+            "trellis2": trellis.status(),
+            "pixal3d": trellis.engine_status("pixal3d"),
+            "pixal3d_multiview": trellis.engine_status("pixal3d_multiview"),
+            "direct3d_v3": direct3d.status(),
+            "image_edit": {
+                "ready": False,
+                "name": "Grey Clay AI Generator",
+                "prompt": direct3d.GREY_CLAY_PROMPT,
+            },
+        },
+    }
+
+
+@app.get("/api/gpu")
+def gpu():
+    g = gpu_mod.gpu_info()
+    if not g["available"]:
+        return JSONResponse(status_code=503, content={
+            "error": "NVIDIA GPU (CUDA) not detected. "
+                     "Budget3D needs an NVIDIA GPU with the latest driver installed."})
+    return g
+
+
+@app.post("/api/generate")
+def generate(
+    image: UploadFile | None = File(None),
+    front: UploadFile | None = File(None),
+    left: UploadFile | None = File(None),
+    back: UploadFile | None = File(None),
+    right: UploadFile | None = File(None),
+    quality: str = Form("medium"),          # low | medium | high | custom
+    budget: float = Form(0.5),              # token budget 0.0625..1.0
+    seed: int | None = Form(None),
+    mode: str = Form("product"),            # product | real
+    fast: bool = Form(True),
+    engine: Literal["budget3d", "trellis2", "pixal3d", "pixal3d_multiview"] = Form("budget3d"),
+    resolution: int = Form(1024),
+    texture_size: int = Form(2048),
+    offload: bool = Form(True),
+    steps: int = Form(20, ge=1, le=50),
+    target_faces: int = Form(200000, ge=1000, le=500000),
+    fov: float | None = Form(None, ge=1.0, le=170.0),
+    remove_bg: bool = Form(False),
+    smooth_normals: bool = Form(True),
+    clean_surface: bool = Form(True),
+):
+    g = gpu_mod.gpu_info()
+    if not g["available"]:
+        raise HTTPException(503, "CUDA GPU not available - cannot run Budget3D.")
+
+    if seed is None:
+        seed = random.randint(0, 2_147_483_647)
+    if fast and not gpu_mod.triton_available():
+        fast = False
+    # Resolve quality preset -> concrete parameters (user overrides win).
+    preset = gpu_mod.PRESETS.get(quality)
+    if quality == "custom" or preset is None:
+        # Custom: pick the fastest model that fits the detected VRAM.
+        model_name = "turbo" if (g["vram_gb"] or 0) < 8.5 else "idol"
+        params = {
+            "model": model_name,
+            "budget": min(max(budget, 0.0625), 1.0),
+            "steps": 5 if model_name == "turbo" else 50,
+            "seed": seed, "mode": mode, "fast": fast,
+        }
+    else:
+        params = {
+            "model": preset["model"],
+            "budget": preset["budget"],
+            "steps": preset["steps"],
+            "seed": seed, "mode": mode, "fast": fast,
+        }
+
+    is_glb = engine in trellis.GLB_ENGINES
+    if is_glb:
+        allowed_res = (512, 1024) if engine == "trellis2" else (512, 1024, 1536)
+        if resolution not in allowed_res or texture_size not in (1024, 2048, 4096):
+            raise HTTPException(422, f"Unsupported {engine} geometry resolution or texture size")
+        engine_info = trellis.status() if engine == "trellis2" else trellis.engine_status(engine)
+        if not engine_info["ready"]:
+            raise HTTPException(503, f"{engine} runtime or weights are not ready.")
+        if remove_bg and not engine_info.get("bg_removal_ready", True):
+            raise HTTPException(503, "BiRefNet background removal model is not ready.")
+        params = {"engine": engine, "resolution": resolution, "texture_size": texture_size,
+                  "offload": offload, "steps": steps, "target_faces": target_faces,
+                  "remove_bg": remove_bg, "smooth_normals": smooth_normals,
+                  "clean_surface": clean_surface, "seed": seed}
+        if fov is not None and engine != "trellis2":
+            params["fov"] = fov
+    elif g["vram_gb"] and not gpu_mod.can_run(g["vram_gb"], quality if quality != "custom" else "low"):
+        raise HTTPException(
+            400, f"Not enough VRAM ({g['vram_gb']} GB) for this quality setting.")
+
+    job_id = uuid.uuid4().hex[:12]
+    UPLOADS_DIR.mkdir(exist_ok=True)
+    extra_params = {"_output_dir": str(OUTPUTS_DIR)}
+
+    if engine == "pixal3d_multiview":
+        uploads = {name: up for name, up in (("front", front), ("left", left), ("back", back), ("right", right))
+                   if up is not None}
+        if not uploads:
+            raise HTTPException(422, "pixal3d_multiview requires at least one view (front, left, back, right)")
+        view_paths = {}
+        for name, up in uploads.items():
+            ext = Path(up.filename or f"{name}.png").suffix or ".png"
+            dest = UPLOADS_DIR / f"{job_id}_{name}{ext}"
+            with dest.open("wb") as f:
+                shutil.copyfileobj(up.file, f)
+            view_paths[name] = str(dest)
+        params["views"] = list(view_paths.keys())
+        extra_params["view_paths"] = view_paths
+    else:
+        if image is None:
+            raise HTTPException(422, "image file is required")
+        ext = Path(image.filename or "image.png").suffix or ".png"
+        image_path = UPLOADS_DIR / f"{job_id}{ext}"
+        with image_path.open("wb") as f:
+            shutil.copyfileobj(image.file, f)
+        extra_params["image_path"] = str(image_path)
+
+    job = pipeline_mod.Job(job_id=job_id, params={**params, **extra_params})
+    JOBS[job_id] = job
+    if is_glb:
+        trellis.start_job(job)
+    else:
+        pipeline_mod.start_job(job)
+    return {"job_id": job_id, "params": params}
+
+
+@app.post("/api/refine")
+def refine_mesh(
+    mesh: UploadFile = File(...),
+    image: UploadFile | None = File(None),
+    color_image: UploadFile | None = File(None),
+    clay_image: UploadFile | None = File(None),
+    resolution: int = Form(1536),
+    stage_mode: Literal["single_stage", "cascade"] = Form("single_stage"),
+    steps: int = Form(8, ge=1, le=50),
+    guidance: float = Form(4.0, ge=0.0, le=20.0),
+    guidance_mode: Literal["cfg", "apg", "fdg"] = Form("cfg"),
+    accel_mode: Literal["lossless", "fast", "fastest", "off"] = Form("lossless"),
+    max_tokens: int = Form(150000, ge=10000, le=300000),
+    target_faces: int = Form(500000, ge=0, le=2000000),
+    seed: int | None = Form(None),
+    sharp_edges: bool = Form(False),
+    clean_coarse: bool = Form(False),
+    smooth_normals: bool = Form(True),
+    remove_bg: bool = Form(True),
+):
+    g = gpu_mod.gpu_info()
+    if not g["available"]:
+        raise HTTPException(503, "CUDA GPU not available - cannot run Direct3D-V3.")
+    if resolution not in (512, 1024, 1536):
+        raise HTTPException(422, "Direct3D-V3 resolution must be 512, 1024, or 1536.")
+    d3d_status = direct3d.status()
+    if not d3d_status["ready"]:
+        raise HTTPException(503, "Direct3D-V3 runtime or weights are not ready.")
+    needed_stages = [r for r in (512, 1024, 1536) if r <= resolution] if stage_mode == "cascade" else [resolution]
+    missing_stages = [s for s in needed_stages if s not in d3d_status.get("available_stages", [])]
+    if missing_stages:
+        raise HTTPException(503, f"Missing Direct3D-V3 stage weights: {missing_stages}")
+
+    mesh_ext = Path(mesh.filename or "coarse.glb").suffix.lower()
+    if mesh_ext not in ALLOWED_REFINE_MESH_EXTS:
+        raise HTTPException(422, f"Unsupported coarse mesh format: {mesh_ext}. Use GLB, OBJ, or PLY.")
+
+    effective_color = color_image or image
+    if effective_color is None and clay_image is None:
+        raise HTTPException(422, "Provide a Color image, a Grey Clay image, or both.")
+
+    if seed is None:
+        seed = random.randint(0, 2_147_483_647)
+
+    job_id = uuid.uuid4().hex[:12]
+    UPLOADS_DIR.mkdir(exist_ok=True)
+    refine_inputs = UPLOADS_DIR / "refine_inputs"
+    refine_inputs.mkdir(exist_ok=True)
+
+    coarse_name = Path(mesh.filename or "coarse.glb").name
+    coarse_path = refine_inputs / f"{job_id}_coarse{mesh_ext}"
+    with coarse_path.open("wb") as handle:
+        shutil.copyfileobj(mesh.file, handle)
+
+    def _safe_img_ext(upload: UploadFile) -> str:
+        ext = Path(upload.filename or "image.png").suffix.lower() or ".png"
+        return ext if ext in ALLOWED_IMAGE_EXTS else ".png"
+
+    color_path: Path | None = None
+    if effective_color is not None:
+        color_path = UPLOADS_DIR / f"{job_id}{_safe_img_ext(effective_color)}"
+        with color_path.open("wb") as handle:
+            shutil.copyfileobj(effective_color.file, handle)
+
+    clay_path: Path | None = None
+    if clay_image is not None:
+        clay_ext = _safe_img_ext(clay_image)
+        if color_path is None:
+            # No color image supplied: store clay preview as the job's input thumbnail as well.
+            clay_path = UPLOADS_DIR / f"{job_id}{clay_ext}"
+        else:
+            clay_path = refine_inputs / f"{job_id}_clay{clay_ext}"
+        with clay_path.open("wb") as handle:
+            shutil.copyfileobj(clay_image.file, handle)
+
+    refinement_image_path = clay_path if clay_path is not None else color_path
+    assert refinement_image_path is not None
+
+    params = {
+        "engine": "direct3d_v3",
+        "resolution": resolution,
+        "stage_mode": stage_mode,
+        "steps": steps,
+        "guidance": guidance,
+        "guidance_mode": guidance_mode,
+        "accel_mode": accel_mode,
+        "max_tokens": max_tokens,
+        "target_faces": target_faces,
+        "seed": seed,
+        "sharp_edges": sharp_edges,
+        "clean_coarse": clean_coarse,
+        "smooth_normals": smooth_normals,
+        "remove_bg": remove_bg,
+        "coarse_name": coarse_name,
+        "has_color_image": effective_color is not None,
+        "has_clay_image": clay_image is not None,
+        "refinement_image_source": "clay" if clay_image is not None else "color",
+    }
+    extra_params = {
+        "_output_dir": str(OUTPUTS_DIR),
+        "coarse_mesh_path": str(coarse_path),
+        "image_path": str(refinement_image_path),
+        "color_image_path": str(color_path) if color_path is not None else None,
+        "clay_image_path": str(clay_path) if clay_path is not None else None,
+    }
+    job = pipeline_mod.Job(job_id=job_id, params={**params, **extra_params})
+    JOBS[job_id] = job
+    direct3d.start_job(job)
+    return {"job_id": job_id, "params": params}
+
+
+@app.post("/api/refine/generate-clay")
+def generate_grey_clay_image(
+    image: UploadFile = File(...),
+    prompt: str = Form(direct3d.GREY_CLAY_PROMPT),
+):
+    raise HTTPException(
+        503,
+        "Image generation / editing AI model is not installed yet. "
+        "Connect an image editing model in the future to convert Color -> Grey Clay automatically.",
+    )
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str):
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Unknown job")
+    return job.snapshot()
+
+
+@app.delete("/api/jobs/{job_id}")
+def job_cancel(job_id: str):
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Unknown job")
+    pipeline_mod.cancel_job(job)
+    return {"ok": True}
+
+
+@app.get("/api/results/{job_id}.ply")
+def result(job_id: str):
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Unknown job")
+    if job.status != "done" or not job.output_path:
+        raise HTTPException(409, f"Job not finished (status={job.status})")
+    if job.output_path.suffix != ".ply":
+        raise HTTPException(404, "This job produces a GLB mesh, not Gaussian splats")
+    return FileResponse(job.output_path, media_type="application/octet-stream",
+                        filename=f"budget3d_{job_id}.ply")
+
+
+class ExportRequest(BaseModel):
+    job_id: str
+    format: Literal["glb", "obj"] = "glb"
+    quality: Literal["draft", "standard", "high"] = "standard"
+    texture_size: Literal[1024, 2048, 4096] = 2048
+    target_faces: int = Field(default=50000, ge=1000, le=200000)
+
+
+@app.post("/api/exports")
+def start_export(request: ExportRequest):
+    job = JOBS.get(request.job_id)
+    if not job:
+        raise HTTPException(404, "Unknown generation job")
+    if job.status != "done" or not job.output_path:
+        raise HTTPException(409, "Generation is not finished")
+    if job.params.get("engine") in GLB_ENGINES:
+        raise HTTPException(400, "This engine already produces a GLB mesh. Download it from the preview.")
+    try:
+        export = EXPORTS.start(job.output_path, request.model_dump(exclude={"job_id"}))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc))
+    return export.snapshot()
+
+
+def get_export(export_id):
+    job = EXPORTS.jobs.get(export_id)
+    if not job:
+        raise HTTPException(404, "Unknown export")
+    return job
+
+
+@app.get("/api/exports/{export_id}")
+def export_status(export_id: str):
+    return get_export(export_id).snapshot()
+
+
+@app.delete("/api/exports/{export_id}")
+def cancel_export(export_id: str):
+    job = get_export(export_id)
+    EXPORTS.cancel(job)
+    return job.snapshot()
+
+
+@app.get("/api/exports/{export_id}/download")
+def download_export(export_id: str):
+    job = get_export(export_id)
+    if job.status != "done" or not job.destination.exists():
+        raise HTTPException(409, "Export is not ready")
+    suffix = "glb" if job.settings["format"] == "glb" else "obj.zip"
+    return FileResponse(job.destination, media_type="application/octet-stream",
+                        filename=f"budget3d_{export_id[:12]}.{suffix}")
+
+
+@app.get("/api/results/{job_id}.{ext}")
+def result_mesh(job_id: str, ext: str):
+    job = JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(404, "Unknown job")
+    if job.params.get("engine") in GLB_ENGINES and ext.lower() == "glb":
+        if job.status != "done" or not job.output_path:
+            raise HTTPException(409, "Generation is not finished")
+        eng = job.params.get("engine", "trellis2")
+        return FileResponse(job.output_path, media_type="model/gltf-binary",
+                            filename=f"{eng}_{job_id}.glb")
+    # Old links cannot return a vertex-colored Poisson artifact after the rewrite.
+    if ext.lower() not in ("glb", "obj"):
+        raise HTTPException(404, "Unknown format")
+    raise HTTPException(410, "Use the Mesh Export panel to build a textured GLB or OBJ package.")
+
+
+def _register_ply_job(job_id: str, path: Path, restored: bool = True) -> None:
+    if job_id in JOBS:
+        return
+    job = pipeline_mod.Job(job_id=job_id, params={"restored": restored, "engine": "budget3d"})
+    job.status = "done"
+    job.progress = 1.0
+    job.output_path = path
+    JOBS[job_id] = job
+
+
+@app.get("/api/assets")
+def list_assets():
+    OUTPUTS_DIR.mkdir(exist_ok=True)
+    UPLOADS_DIR.mkdir(exist_ok=True)
+    assets = []
+    for path in OUTPUTS_DIR.iterdir():
+        if path.is_file() and path.suffix.lower() in ALLOWED_MODEL_EXTS:
+            if path.suffix.lower() == ".ply":
+                _register_ply_job(path.stem, path)
+            entry = _build_asset_entry("outputs", path)
+            if entry:
+                assets.append(entry)
+    for path in UPLOADS_DIR.iterdir():
+        if path.is_file() and path.suffix.lower() in (ALLOWED_IMAGE_EXTS | ALLOWED_MODEL_EXTS):
+            if path.suffix.lower() == ".ply":
+                _register_ply_job(f"upload_{path.stem}", path)
+            entry = _build_asset_entry("uploads", path)
+            if entry:
+                assets.append(entry)
+    assets.sort(key=lambda item: item["created_at"], reverse=True)
+    return {"assets": assets}
+
+
+@app.get("/api/assets/file/{scope}/{filename}")
+def get_asset_file(scope: str, filename: str):
+    target = _safe_asset_path(scope, filename)
+    if not target.is_file():
+        raise HTTPException(404, "Asset not found")
+    media_type = ASSET_MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream")
+    return FileResponse(target, media_type=media_type, filename=target.name)
+
+
+@app.post("/api/assets/upload")
+def upload_asset(file: UploadFile = File(...)):
+    orig_name = Path(file.filename or "asset.png").name
+    ext = Path(orig_name).suffix.lower()
+    if ext not in (ALLOWED_IMAGE_EXTS | ALLOWED_MODEL_EXTS):
+        raise HTTPException(422, f"Unsupported asset format: {ext}")
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(orig_name).stem).strip("._") or "asset"
+    dest_name = f"{stem[:40]}_{uuid.uuid4().hex[:6]}{ext}"
+    UPLOADS_DIR.mkdir(exist_ok=True)
+    dest = UPLOADS_DIR / dest_name
+    with dest.open("wb") as handle:
+        shutil.copyfileobj(file.file, handle)
+    if ext == ".ply":
+        _register_ply_job(f"upload_{dest.stem}", dest, restored=False)
+    entry = _build_asset_entry("uploads", dest)
+    return {"asset": entry}
+
+
+@app.delete("/api/assets/{scope}/{filename}")
+def delete_asset(scope: str, filename: str):
+    target = _safe_asset_path(scope, filename)
+    if not target.is_file():
+        raise HTTPException(404, "Asset not found")
+    stem = target.stem
+    target.unlink()
+    if scope == "outputs":
+        for sibling_ext in (".json", ".log"):
+            sibling = target.with_suffix(sibling_ext)
+            if sibling.is_file():
+                sibling.unlink()
+        JOBS.pop(stem, None)
+    else:
+        JOBS.pop(f"upload_{stem}", None)
+    return {"ok": True}
+
+
+@app.get("/api/models")
+def list_models():
+    return {"models": model_manager.list_models()}
+
+
+@app.post("/api/models/{model_id}/install")
+def install_model(model_id: str):
+    try:
+        task = model_manager.start_install(model_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc))
+    return {"ok": True, "task": task.snapshot()}
+
+
+@app.post("/api/models/{model_id}/cancel")
+def cancel_model_install(model_id: str):
+    task = model_manager.cancel_install(model_id)
+    if task is None:
+        raise HTTPException(404, "No active installation for model")
+    return {"ok": True, "task": task.snapshot()}
+
+
+@app.delete("/api/models/{model_id}")
+def uninstall_model(model_id: str):
+    active_jobs = [
+        j for j in JOBS.values()
+        if j.status in ("queued", "preprocessing", "sampling", "decoding", "texturing", "exporting")
+    ]
+    if active_jobs:
+        raise HTTPException(409, "Cannot uninstall models while a generation job is running.")
+    try:
+        return model_manager.uninstall_model(model_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("BUDGET3D_PORT", "8642")))

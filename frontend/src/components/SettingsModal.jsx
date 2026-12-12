@@ -1,0 +1,353 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { cancelModelInstall, installModel, listModels, uninstallModel } from "../api.js";
+import { SUPPORTED_LANGUAGES, useLanguage } from "../i18n.jsx";
+import { RefreshIcon } from "./Icons.jsx";
+
+function formatBytes(bytes) {
+  if (!bytes) return "0 B";
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+export default function SettingsModal({
+  open,
+  onClose,
+  backend,
+  gpu,
+  isGenerating,
+  onModelsChanged,
+}) {
+  const { lang, setLang, t } = useLanguage();
+  const [tab, setTab] = useState("general"); // general | models
+  const [models, setModels] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [confirmUninstallId, setConfirmUninstallId] = useState(null);
+
+  const refreshModels = useCallback(async () => {
+    setLoading(true);
+    try {
+      const items = await listModels();
+      setModels(items);
+    } catch (e) {
+      setActionError(e.message || "Failed to load models");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    setActionError("");
+    setConfirmUninstallId(null);
+    refreshModels();
+  }, [open, refreshModels]);
+
+  const hasActiveTask = models.some(
+    (m) => m.task && (m.task.status === "downloading" || m.task.status === "installing")
+  );
+
+  useEffect(() => {
+    if (!open || !hasActiveTask) return;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      try {
+        const items = await listModels();
+        if (stopped) return;
+        setModels(items);
+        const stillBusy = items.some(
+          (m) => m.task && (m.task.status === "downloading" || m.task.status === "installing")
+        );
+        if (!stillBusy) {
+          onModelsChanged?.();
+        }
+      } catch {
+        /* ignore transient poll error */
+      }
+    }, 750);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [open, hasActiveTask, onModelsChanged]);
+
+  if (!open) return null;
+
+  async function handleInstall(modelId) {
+    setActionError("");
+    try {
+      await installModel(modelId);
+      await refreshModels();
+    } catch (e) {
+      setActionError(e.message || "Failed to start install");
+    }
+  }
+
+  async function handleCancel(modelId) {
+    setActionError("");
+    try {
+      await cancelModelInstall(modelId);
+      await refreshModels();
+    } catch (e) {
+      setActionError(e.message || "Failed to cancel");
+    }
+  }
+
+  async function handleUninstall(modelId) {
+    setActionError("");
+    try {
+      await uninstallModel(modelId);
+      setConfirmUninstallId(null);
+      await refreshModels();
+      onModelsChanged?.();
+    } catch (e) {
+      setActionError(e.message || "Uninstall failed");
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card settings-modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="settings-modal-head">
+          <h3>{t("settings.title")}</h3>
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            {t("settings.close")}
+          </button>
+        </div>
+
+        <div className="settings-cat-tabs" role="tablist" aria-label="Settings categories">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "general"}
+            className={`settings-cat-btn ${tab === "general" ? "active" : ""}`}
+            onClick={() => setTab("general")}
+          >
+            {t("settings.tab.general")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "models"}
+            className={`settings-cat-btn ${tab === "models" ? "active" : ""}`}
+            onClick={() => setTab("models")}
+          >
+            {t("settings.tab.models")}
+          </button>
+        </div>
+
+        <div className="settings-modal-body">
+          {tab === "general" ? (
+            <>
+              <div className="prop-list">
+                <div className="prop-row" style={{ alignItems: "center" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                    <span className="prop-key" style={{ color: "var(--text)", fontWeight: 600 }}>
+                      {t("settings.language.label")}
+                    </span>
+                    <span style={{ fontSize: "0.68rem", color: "var(--dim)" }}>
+                      {t("settings.language.hint")}
+                    </span>
+                  </div>
+                  <div className="segmented" role="group" aria-label={t("settings.language.label")} style={{ minWidth: 180 }}>
+                    {SUPPORTED_LANGUAGES.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`seg-btn ${lang === item.id ? "active" : ""}`}
+                        aria-pressed={lang === item.id}
+                        onClick={() => setLang(item.id)}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-key">Backend API</span>
+                  <span className="prop-val" style={{ color: backend?.ok ? "var(--ok)" : "var(--bad)" }}>
+                    {backend?.ok ? "Online" : backend ? `Offline (${backend.error || "error"})` : "Checking…"}
+                  </span>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-key">CUDA GPU</span>
+                  <span className="prop-val">
+                    {gpu
+                      ? `${gpu.name} (${gpu.vram_gb} GB VRAM)`
+                      : backend?.cuda_available
+                        ? "Available"
+                        : "Not detected"}
+                  </span>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-key">Budget3D Idol / Turbo</span>
+                  <span className="prop-val">
+                    {backend?.weights_present
+                      ? `${backend.weights_present.idol === "True" ? "Idol Ready" : "Idol Missing"} · ${
+                          backend.weights_present.turbo === "True" ? "Turbo Ready" : "Turbo Missing"
+                        }`
+                      : "Unknown"}
+                  </span>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-key">TRELLIS.2</span>
+                  <span className="prop-val">{backend?.engines?.trellis2?.ready ? "Ready" : "Not ready"}</span>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-key">Pixal3D</span>
+                  <span className="prop-val">{backend?.engines?.pixal3d?.ready ? "Ready" : "Not ready"}</span>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-key">Pixal3D Multi-View</span>
+                  <span className="prop-val">
+                    {backend?.engines?.pixal3d_multiview?.ready ? "Ready" : "Not ready"}
+                  </span>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-key">Direct3D-V3 (Mesh Refiner)</span>
+                  <span className="prop-val">
+                    {backend?.engines?.direct3d_v3?.ready
+                      ? `Ready (${(backend.engines.direct3d_v3.available_stages || []).join("/")})`
+                      : "Not ready"}
+                  </span>
+                </div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button type="button" className="btn-ghost" onClick={() => onModelsChanged?.()}>
+                  <RefreshIcon size={13} />
+                  Refresh Status
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span style={{ fontSize: "0.75rem", color: "var(--dim)" }}>
+                  {t("settings.models.desc")}
+                </span>
+                <button type="button" className="btn-ghost" onClick={refreshModels} disabled={loading}>
+                  <RefreshIcon size={13} />
+                  Refresh
+                </button>
+              </div>
+
+              {actionError && <div className="inline-alert bad">{actionError}</div>}
+              {isGenerating && (
+                <div className="inline-alert warn">
+                  {t("settings.models.uninstallBlocked")}
+                </div>
+              )}
+
+              <div className="model-list">
+                {models.map((m) => {
+                  const busy =
+                    m.task && (m.task.status === "downloading" || m.task.status === "installing");
+                  const pct = Math.round((m.task?.progress || 0) * 100);
+                  const isConfirming = confirmUninstallId === m.id;
+
+                  return (
+                    <div className="model-card" key={m.id}>
+                      <div className="model-card-top">
+                        <div style={{ minWidth: 0 }}>
+                          <div className="model-card-title">
+                            <span>{m.name}</span>
+                            <span className="panel-pill">{m.category}</span>
+                            {m.installed ? (
+                              <span className="model-badge ok">
+                                Installed · {formatBytes(m.size_bytes)}
+                              </span>
+                            ) : m.partially_installed ? (
+                              <span className="model-badge warn">
+                                Partial · {formatBytes(m.size_bytes)}
+                              </span>
+                            ) : (
+                              <span className="model-badge off">Not Installed</span>
+                            )}
+                          </div>
+                          <div className="model-card-desc">{m.description}</div>
+                        </div>
+
+                        <div className="model-card-actions">
+                          {busy ? (
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              onClick={() => handleCancel(m.id)}
+                            >
+                              Cancel
+                            </button>
+                          ) : (
+                            <>
+                              {!m.installed && (
+                                <button
+                                  type="button"
+                                  className="btn-cosmic compact"
+                                  onClick={() => handleInstall(m.id)}
+                                >
+                                  {m.partially_installed ? "Complete Install" : "Download & Install"}
+                                </button>
+                              )}
+
+                              {(m.installed || m.partially_installed) &&
+                                (isConfirming ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn-danger-ghost"
+                                      disabled={isGenerating}
+                                      onClick={() => handleUninstall(m.id)}
+                                    >
+                                      Confirm Uninstall
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn-ghost"
+                                      onClick={() => setConfirmUninstallId(null)}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn-danger-ghost"
+                                    disabled={isGenerating}
+                                    onClick={() => setConfirmUninstallId(m.id)}
+                                  >
+                                    Uninstall
+                                  </button>
+                                ))}
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {busy && (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.72rem", color: "var(--dim)" }}>
+                            <span>{m.task.message || "Installing…"}</span>
+                            <span>{pct}%</span>
+                          </div>
+                          <div className="progress-bar-track" style={{ maxWidth: "100%", height: 6 }}>
+                            <div className="progress-bar-fill" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      )}
+
+                      {!busy && m.task?.status === "error" && (
+                        <div className="inline-alert bad">
+                          {m.task.error || m.task.message || "Installation failed"}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

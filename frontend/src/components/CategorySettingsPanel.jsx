@@ -1,0 +1,794 @@
+import React, { useState } from "react";
+import DropZone from "./DropZone.jsx";
+import MeshDropZone from "./MeshDropZone.jsx";
+import MultiViewDropZone from "./MultiViewDropZone.jsx";
+import { SparkleIcon, ImageGenIcon, TextureIcon } from "./Icons.jsx";
+import { GREY_CLAY_PROMPT } from "../constants/clayPrompt.js";
+import { useLanguage } from "../i18n.jsx";
+
+const PLACEHOLDER_META = {
+  image_gen: {
+    title: "Image Generator (Coming Soon)",
+    Icon: ImageGenIcon,
+    descKey: "placeholder.imageGen.desc",
+  },
+  texture: {
+    title: "Texture Studio (Coming Soon)",
+    Icon: TextureIcon,
+    descKey: "placeholder.texture.desc",
+  },
+};
+
+const REFINE_PRESETS = [
+  {
+    name: "Fast 1024",
+    resolution: 1024,
+    stage_mode: "single_stage",
+    steps: 8,
+    accel_mode: "fast",
+    max_tokens: 120000,
+    desc: "1024 · 8 steps · Fast INT8",
+  },
+  {
+    name: "Balanced 1536",
+    resolution: 1536,
+    stage_mode: "single_stage",
+    steps: 8,
+    accel_mode: "lossless",
+    max_tokens: 150000,
+    desc: "1536 · 8 steps · Lossless",
+  },
+  {
+    name: "Max Detail",
+    resolution: 1536,
+    stage_mode: "cascade",
+    steps: 16,
+    accel_mode: "lossless",
+    max_tokens: 150000,
+    desc: "1536 Cascade · 16 steps",
+  },
+];
+
+const MESH_MODELS = [
+  { id: "trellis2", label: "TRELLIS.2", desc: "Local BF16 · Geometry & PBR texture" },
+  { id: "pixal3d", label: "Pixal3D", desc: "INT8 ConvRot · Single-view Y-up mesh" },
+  { id: "pixal3d_multiview", label: "4-View", desc: "Pixal3D Multi-View · Front/Left/Back/Right" },
+];
+
+const MESH_PRESETS = [
+  { name: "Preview", resolution: 1024, texture_size: 1024, target_faces: 50000, steps: 12, desc: "50K · 1K · 12s" },
+  { name: "Detail", resolution: 1024, texture_size: 2048, target_faces: 200000, steps: 20, desc: "200K · 2K · 20s" },
+  { name: "Maximum", resolution: 1024, texture_size: 4096, target_faces: 500000, steps: 24, desc: "500K · 4K · 24s" },
+];
+
+const GS_QUALITIES = [
+  { key: "low", name: "Low", desc: "Idol-Turbo · 5 steps · 40% tokens (~6.6GB)" },
+  { key: "medium", name: "Medium", desc: "Idol · 50 steps · 50% tokens (~8.5GB)" },
+  { key: "high", name: "High", desc: "Idol · 50 steps · 100% tokens (~10.5GB)" },
+  { key: "custom", name: "Custom", desc: "Budget slider (6.25%–100%)" },
+];
+
+const ENGINE_NOT_READY_KEYS = {
+  trellis2: "engine.notReady.trellis2",
+  pixal3d: "engine.notReady.pixal3d",
+  pixal3d_multiview: "engine.notReady.pixal3d_multiview",
+};
+
+function ToggleSwitch({ label, hint, checked, disabled, onChange }) {
+  return (
+    <label className={`toggle-row ${disabled ? "disabled" : ""}`}>
+      <span className="toggle-text">
+        <span>{label}</span>
+        {hint && <span className="toggle-hint">{hint}</span>}
+      </span>
+      <span className="switch">
+        <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+        <span className="switch-track" />
+      </span>
+    </label>
+  );
+}
+
+export default function CategorySettingsPanel({
+  category,
+  params,
+  setParams,
+  refineParams,
+  setRefineParams,
+  gpu,
+  backend,
+  file,
+  filePreview,
+  onSelectFile,
+  onClearFile,
+  clayFile,
+  clayPreview,
+  onSelectClayFile,
+  onClearClayFile,
+  onGenerateGreyClay,
+  clayGenerating,
+  clayNotice,
+  refineMeshFile,
+  onSelectRefineMesh,
+  onClearRefineMesh,
+  multiFiles,
+  multiPreviews,
+  onSelectMultiFile,
+  onClearMultiFile,
+  hasInput,
+  isGenerating,
+  onGenerate,
+}) {
+  const { t } = useLanguage();
+  const engines = backend?.engines;
+  const isMesh = category === "mesh";
+  const isGsplat = category === "gsplat";
+  const isRefine = category === "mesh_refine";
+  const placeholderMeta = PLACEHOLDER_META[category];
+  const isPlaceholder = Boolean(placeholderMeta);
+
+  const activeMeshEngine = params.engine === "budget3d" ? "trellis2" : params.engine;
+  const isMultiView = isMesh && activeMeshEngine === "pixal3d_multiview";
+  const isPixal = isMesh && (activeMeshEngine === "pixal3d" || activeMeshEngine === "pixal3d_multiview");
+  const engineStatus = isMesh ? engines?.[activeMeshEngine] : isRefine ? engines?.direct3d_v3 : null;
+  const imageEditReady = Boolean(engines?.image_edit?.ready);
+  const clayPromptText = engines?.image_edit?.prompt || GREY_CLAY_PROMPT;
+  const [showClayPrompt, setShowClayPrompt] = useState(false);
+  const [copiedClayPrompt, setCopiedClayPrompt] = useState(false);
+  const rec = gpu?.recommended_preset;
+
+  async function copyClayPrompt() {
+    try {
+      await navigator.clipboard.writeText(clayPromptText);
+      setCopiedClayPrompt(true);
+      setTimeout(() => setCopiedClayPrompt(false), 1800);
+    } catch {
+      /* ignore clipboard error */
+    }
+  }
+
+  function onMeshEngineChange(nextEngine) {
+    setParams((p) => {
+      const next = { ...p, engine: nextEngine };
+      if (nextEngine === "trellis2" && Number(p.resolution) > 1024) {
+        next.resolution = 1024;
+      }
+      if (nextEngine === "pixal3d" && (!p.fov || Number(p.fov) === 20)) {
+        next.fov = 49.13;
+      }
+      if (nextEngine === "pixal3d_multiview" && (!p.fov || Number(p.fov) === 49.13)) {
+        next.fov = 20;
+      }
+      return next;
+    });
+  }
+
+  const headerMeta = {
+    image_gen: { title: "Image Generator", pill: "Placeholder" },
+    mesh: { title: "Mesh Model", pill: "TRELLIS.2 · Pixal3D" },
+    gsplat: { title: "3DGS Model", pill: "Budget3D" },
+    mesh_refine: { title: "3D Mesh Refine", pill: "Direct3D-V3" },
+    texture: { title: "Texture", pill: "Placeholder" },
+  }[category];
+
+  const generateDisabled =
+    isGenerating ||
+    !hasInput ||
+    ((isMesh || isRefine) && !engineStatus?.ready) ||
+    (backend && !backend.cuda_available);
+
+  return (
+    <aside className="settings-sidebar" aria-label="Category settings">
+      <div className="panel-header">
+        <div className="panel-title-wrap">
+          <span className="panel-title-icon">
+            <SparkleIcon size={14} />
+          </span>
+          <span className="panel-title">{headerMeta.title}</span>
+        </div>
+        <span className="panel-pill">{headerMeta.pill}</span>
+      </div>
+
+      <div className="settings-scroll">
+        {isPlaceholder && (() => {
+          const PlaceholderIcon = placeholderMeta.Icon;
+          return (
+            <div className="placeholder-panel">
+              <div className="dz-icon-box">
+                <PlaceholderIcon />
+              </div>
+              <h3>{placeholderMeta.title}</h3>
+              <p>{t(placeholderMeta.descKey)}</p>
+              <span className="panel-pill">Placeholder · Model Not Loaded</span>
+            </div>
+          );
+        })()}
+
+        {isMesh && (
+          <>
+            <div className="segmented" role="tablist" aria-label="Mesh model engine">
+              {MESH_MODELS.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeMeshEngine === m.id}
+                  className={`seg-btn ${activeMeshEngine === m.id ? "active" : ""}`}
+                  onClick={() => onMeshEngineChange(m.id)}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ fontSize: "0.72rem", color: "var(--dim)" }}>
+              {MESH_MODELS.find((m) => m.id === activeMeshEngine)?.desc}
+            </div>
+
+            {isMultiView ? (
+              <MultiViewDropZone
+                files={multiFiles}
+                previews={multiPreviews}
+                onSelect={onSelectMultiFile}
+                onClear={onClearMultiFile}
+              />
+            ) : (
+              <DropZone
+                file={file}
+                preview={filePreview}
+                onFile={onSelectFile}
+                onClear={onClearFile}
+              />
+            )}
+
+            {engineStatus && !engineStatus.ready && (
+              <div className="inline-alert bad" role="status">
+                {t(ENGINE_NOT_READY_KEYS[activeMeshEngine])}
+              </div>
+            )}
+
+            <div className="setting-section">
+              <div className="section-label">Quality Presets</div>
+              <div className="preset-grid" aria-label="Mesh quality presets">
+                {MESH_PRESETS.map(({ name, desc, ...values }) => {
+                  const selected = Object.entries(values).every(([k, v]) => Number(params[k]) === v);
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      className={`preset-chip ${selected ? "selected" : ""}`}
+                      onClick={() =>
+                        setParams((p) => ({ ...p, ...values, smooth_normals: true, clean_surface: true }))
+                      }
+                    >
+                      <div className="p-title">{name}</div>
+                      <div className="p-sub">{desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="setting-section">
+              <div className="section-label">Geometry & Texture</div>
+              <div className="field-grid">
+                <label className="field">
+                  Resolution
+                  <select
+                    value={params.resolution}
+                    onChange={(e) => setParams((p) => ({ ...p, resolution: Number(e.target.value) }))}
+                  >
+                    <option value={512}>512 · Low VRAM</option>
+                    <option value={1024}>1024 · Detail</option>
+                    {isPixal && <option value={1536}>1536 · Ultra</option>}
+                  </select>
+                </label>
+                <label className="field">
+                  Texture Size
+                  <select
+                    value={params.texture_size}
+                    onChange={(e) => setParams((p) => ({ ...p, texture_size: Number(e.target.value) }))}
+                  >
+                    <option value={1024}>1K · 1024</option>
+                    <option value={2048}>2K · 2048</option>
+                    <option value={4096}>4K · 4096</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Target Triangles
+                  <select
+                    value={params.target_faces}
+                    onChange={(e) => setParams((p) => ({ ...p, target_faces: Number(e.target.value) }))}
+                  >
+                    <option value={10000}>10,000</option>
+                    <option value={50000}>50,000</option>
+                    <option value={100000}>100,000</option>
+                    <option value={200000}>200,000</option>
+                    <option value={500000}>500,000</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Sampling Steps
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={params.steps}
+                    onChange={(e) => setParams((p) => ({ ...p, steps: e.target.value }))}
+                  />
+                </label>
+                {isPixal && (
+                  <label className="field">
+                    Camera FOV (°)
+                    <input
+                      type="number"
+                      min={1}
+                      max={170}
+                      step="0.1"
+                      value={params.fov}
+                      onChange={(e) => setParams((p) => ({ ...p, fov: e.target.value }))}
+                    />
+                  </label>
+                )}
+                <label className={`field ${isPixal ? "" : "full"}`}>
+                  Seed
+                  <input
+                    type="number"
+                    placeholder="random"
+                    value={params.seed}
+                    onChange={(e) => setParams((p) => ({ ...p, seed: e.target.value }))}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="setting-section">
+              <div className="section-label">Processing Options</div>
+              <ToggleSwitch
+                label="Background Removal (BiRefNet)"
+                hint={engineStatus?.bg_removal_ready === false ? t("mesh.hint.bgRemovalMissing") : t("mesh.hint.bgRemovalPhotos")}
+                checked={params.remove_bg && engineStatus?.bg_removal_ready !== false}
+                disabled={engineStatus?.bg_removal_ready === false}
+                onChange={(v) => setParams((p) => ({ ...p, remove_bg: v }))}
+              />
+              <ToggleSwitch
+                label="CPU / RAM Offloading"
+                hint={t("mesh.hint.offload")}
+                checked={params.offload}
+                onChange={(v) => setParams((p) => ({ ...p, offload: v }))}
+              />
+              <ToggleSwitch
+                label="Smooth Surface Shading"
+                checked={params.smooth_normals}
+                onChange={(v) => setParams((p) => ({ ...p, smooth_normals: v }))}
+              />
+              <ToggleSwitch
+                label="Clean Surface Geometry"
+                checked={params.clean_surface}
+                onChange={(v) => setParams((p) => ({ ...p, clean_surface: v }))}
+              />
+            </div>
+          </>
+        )}
+
+        {isGsplat && (
+          <>
+            <div className="inline-alert info">
+              Budget3D · Idol / Turbo — Gaussian Splat (.ply)
+              {rec ? ` · GPU (${gpu.vram_gb} GB) recommended: ${rec.toUpperCase()}` : ""}
+            </div>
+
+            <DropZone
+              file={file}
+              preview={filePreview}
+              onFile={onSelectFile}
+              onClear={onClearFile}
+            />
+
+            <div className="setting-section">
+              <div className="section-label">Quality Preset</div>
+              <div className="preset-grid two-col">
+                {GS_QUALITIES.map((q) => (
+                  <button
+                    key={q.key}
+                    type="button"
+                    className={`preset-chip ${params.quality === q.key ? "selected" : ""}`}
+                    onClick={() =>
+                      setParams((p) => ({
+                        ...p,
+                        quality: q.key,
+                        budget: q.key === "low" ? 0.4 : q.key === "medium" ? 0.5 : q.key === "high" ? 1.0 : p.budget,
+                      }))
+                    }
+                  >
+                    <div className="p-title">{q.name}</div>
+                    <div className="p-sub">{q.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="setting-section">
+              <div className="section-label">
+                <span>Token Budget</span>
+                <span style={{ color: "#e9d5ff" }}>{Math.round(params.budget * 100)}%</span>
+              </div>
+              <label className="field">
+                <input
+                  type="range"
+                  min="6.25"
+                  max="100"
+                  step="3.125"
+                  value={params.budget * 100}
+                  disabled={params.quality !== "custom"}
+                  onChange={(e) => setParams((p) => ({ ...p, budget: Number(e.target.value) / 100 }))}
+                />
+                <span style={{ fontSize: "0.68rem", color: "var(--dim)" }}>
+                  {params.quality === "custom"
+                    ? t("gsplat.budgetHint.custom")
+                    : t("gsplat.budgetHint.preset")}
+                </span>
+              </label>
+
+              <div className="field-grid">
+                <label className="field">
+                  Mode
+                  <select
+                    value={params.mode}
+                    onChange={(e) => setParams((p) => ({ ...p, mode: e.target.value }))}
+                  >
+                    <option value="product">Product / Object</option>
+                    <option value="real">Real Photo (Idol crop)</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Seed
+                  <input
+                    type="number"
+                    placeholder="random"
+                    value={params.seed}
+                    onChange={(e) => setParams((p) => ({ ...p, seed: e.target.value }))}
+                  />
+                </label>
+              </div>
+
+              <ToggleSwitch
+                label="Fast Inference"
+                hint={gpu?.triton ? "bf16 + fused attention + torch.compile" : t("gsplat.hint.tritonOff")}
+                checked={params.fast && Boolean(gpu?.triton)}
+                disabled={!gpu?.triton}
+                onChange={(v) => setParams((p) => ({ ...p, fast: v }))}
+              />
+            </div>
+          </>
+        )}
+
+        {isRefine && (
+          <>
+            <div className="inline-alert info">
+              {t("refine.infoBanner")}
+            </div>
+
+            <div className="setting-section">
+              <div className="section-label">1 · Coarse 3D Mesh</div>
+              <MeshDropZone
+                file={refineMeshFile}
+                onFile={onSelectRefineMesh}
+                onClear={onClearRefineMesh}
+              />
+            </div>
+
+            <div className="setting-section">
+              <div className="section-label">2 · Color Image</div>
+              <DropZone
+                file={file}
+                preview={filePreview}
+                onFile={onSelectFile}
+                onClear={onClearFile}
+                title="Upload or Drop Color Image"
+                subtitle="JPG · PNG · WEBP · Color reference"
+                compact
+              />
+            </div>
+
+            <div className="setting-section">
+              <div className="section-label">
+                <span>3 · Grey Clay Image</span>
+                <span className="panel-pill" style={{ fontSize: "0.62rem" }}>
+                  {clayFile ? "Clay Ready" : file ? "Optional / Recommended" : "Best Detail"}
+                </span>
+              </div>
+              <DropZone
+                file={clayFile}
+                preview={clayPreview}
+                onFile={onSelectClayFile}
+                onClear={onClearClayFile}
+                title="Upload or Drop Grey Clay Image"
+                subtitle="JPG · PNG · WEBP · High-relief grey clay"
+                compact
+              />
+
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  style={{ flex: 1, justifyContent: "center" }}
+                  disabled={!file || clayGenerating}
+                  onClick={() => {
+                    if (!imageEditReady) setShowClayPrompt(true);
+                    onGenerateGreyClay?.();
+                  }}
+                  title={
+                    !file
+                      ? t("refine.clayBtn.noFile")
+                      : imageEditReady
+                        ? t("refine.clayBtn.ready")
+                        : t("refine.clayBtn.soon")
+                  }
+                >
+                  <SparkleIcon size={13} />
+                  <span>
+                    {clayGenerating
+                      ? "Generating Grey Clay…"
+                      : "Generate Grey Clay from Color (AI)"}
+                  </span>
+                  {!imageEditReady && <span className="rail-soon" style={{ position: "static", marginLeft: 2 }}>Soon</span>}
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => setShowClayPrompt((v) => !v)}
+                  title={t("refine.clayPromptTitle")}
+                >
+                  {showClayPrompt ? "Hide Prompt" : "AI Prompt"}
+                </button>
+              </div>
+
+              {clayNotice && (
+                <div className={`inline-alert ${clayNotice.type === "bad" ? "bad" : "info"}`}>
+                  {clayNotice.key ? t(clayNotice.key) : clayNotice.text}
+                </div>
+              )}
+
+              {showClayPrompt && (
+                <div
+                  style={{
+                    background: "var(--bg-input)",
+                    border: "1px solid var(--border-subtle)",
+                    borderRadius: 10,
+                    padding: 8,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span style={{ fontSize: "0.68rem", color: "var(--dim)", fontWeight: 600 }}>
+                      Color → Grey Clay AI Prompt
+                    </span>
+                    <button type="button" className="btn-ghost" style={{ padding: "2px 8px", fontSize: "0.68rem" }} onClick={copyClayPrompt}>
+                      {copiedClayPrompt ? "Copied ✓" : "Copy Prompt"}
+                    </button>
+                  </div>
+                  <textarea
+                    readOnly
+                    rows={5}
+                    value={clayPromptText}
+                    style={{
+                      width: "100%",
+                      resize: "vertical",
+                      fontSize: "0.68rem",
+                      lineHeight: 1.4,
+                      background: "transparent",
+                      color: "var(--text)",
+                      border: "none",
+                      outline: "none",
+                      fontFamily: "inherit",
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            {engineStatus && !engineStatus.ready && (
+              <div className="inline-alert bad" role="status">
+                {t("engine.notReady.direct3d_v3")}
+              </div>
+            )}
+
+            <div className="setting-section">
+              <div className="section-label">Refine Presets</div>
+              <div className="preset-grid" aria-label="Mesh refiner presets">
+                {REFINE_PRESETS.map(({ name, desc, ...values }) => {
+                  const selected = Object.entries(values).every(([k, v]) => refineParams[k] === v);
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      className={`preset-chip ${selected ? "selected" : ""}`}
+                      onClick={() => setRefineParams((p) => ({ ...p, ...values }))}
+                    >
+                      <div className="p-title">{name}</div>
+                      <div className="p-sub">{desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="setting-section">
+              <div className="section-label">Refinement Settings</div>
+              <div className="field-grid">
+                <label className="field">
+                  Resolution
+                  <select
+                    value={refineParams.resolution}
+                    onChange={(e) => setRefineParams((p) => ({ ...p, resolution: Number(e.target.value) }))}
+                  >
+                    <option value={512}>512 · Preview</option>
+                    <option value={1024}>1024 · Balanced</option>
+                    <option value={1536}>1536 · Max Detail</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Stage Mode
+                  <select
+                    value={refineParams.stage_mode}
+                    onChange={(e) => setRefineParams((p) => ({ ...p, stage_mode: e.target.value }))}
+                  >
+                    <option value="single_stage">Single Stage</option>
+                    <option value="cascade">Cascade (512→Res)</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Target Triangles
+                  <select
+                    value={refineParams.target_faces}
+                    onChange={(e) => setRefineParams((p) => ({ ...p, target_faces: Number(e.target.value) }))}
+                  >
+                    <option value={0}>Raw (Full ~1–7M)</option>
+                    <option value={100000}>100,000</option>
+                    <option value={200000}>200,000</option>
+                    <option value={500000}>500,000 (Recommended)</option>
+                    <option value={1000000}>1,000,000</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Sampling Steps
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={refineParams.steps}
+                    onChange={(e) => setRefineParams((p) => ({ ...p, steps: e.target.value }))}
+                  />
+                </label>
+                <label className="field">
+                  Guidance Scale
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    step="0.25"
+                    value={refineParams.guidance}
+                    onChange={(e) => setRefineParams((p) => ({ ...p, guidance: e.target.value }))}
+                  />
+                </label>
+                <label className="field">
+                  Guidance Mode
+                  <select
+                    value={refineParams.guidance_mode}
+                    onChange={(e) => setRefineParams((p) => ({ ...p, guidance_mode: e.target.value }))}
+                  >
+                    <option value="cfg">CFG (Standard)</option>
+                    <option value="fdg">FDG (Fine Detail)</option>
+                    <option value="apg">APG (Gentle)</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Accel Mode
+                  <select
+                    value={refineParams.accel_mode}
+                    onChange={(e) => setRefineParams((p) => ({ ...p, accel_mode: e.target.value }))}
+                  >
+                    <option value="lossless">Lossless (Triton)</option>
+                    <option value="fast">Fast (INT8)</option>
+                    <option value="fastest">Fastest (INT8 MLP)</option>
+                    <option value="off">Off (FP16)</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Max Tokens
+                  <input
+                    type="number"
+                    min={10000}
+                    max={300000}
+                    step={10000}
+                    value={refineParams.max_tokens}
+                    onChange={(e) => setRefineParams((p) => ({ ...p, max_tokens: e.target.value }))}
+                  />
+                </label>
+                <label className="field full">
+                  Seed
+                  <input
+                    type="number"
+                    placeholder="random"
+                    value={refineParams.seed}
+                    onChange={(e) => setRefineParams((p) => ({ ...p, seed: e.target.value }))}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="setting-section">
+              <div className="section-label">Processing Options</div>
+              <ToggleSwitch
+                label="Sharp Edges (Dual Contouring)"
+                hint={t("refine.hint.sharpEdges")}
+                checked={refineParams.sharp_edges}
+                onChange={(v) => setRefineParams((p) => ({ ...p, sharp_edges: v }))}
+              />
+              <ToggleSwitch
+                label="Background Removal (BiRefNet)"
+                hint={engineStatus?.bg_removal_ready === false ? t("mesh.hint.bgRemovalMissing") : t("refine.hint.bgRemovalOpaque")}
+                checked={refineParams.remove_bg && engineStatus?.bg_removal_ready !== false}
+                disabled={engineStatus?.bg_removal_ready === false}
+                onChange={(v) => setRefineParams((p) => ({ ...p, remove_bg: v }))}
+              />
+              <ToggleSwitch
+                label="Clean Coarse Mesh (Remesh 512)"
+                hint={t("refine.hint.cleanCoarse")}
+                checked={refineParams.clean_coarse}
+                disabled={!engineStatus?.helper_ready}
+                onChange={(v) => setRefineParams((p) => ({ ...p, clean_coarse: v }))}
+              />
+              <ToggleSwitch
+                label="Smooth Surface Shading"
+                hint={t("refine.hint.smoothNormals")}
+                checked={refineParams.smooth_normals}
+                disabled={!engineStatus?.helper_ready}
+                onChange={(v) => setRefineParams((p) => ({ ...p, smooth_normals: v }))}
+              />
+            </div>
+          </>
+        )}
+
+        {backend && !backend.cuda_available && (
+          <div className="inline-alert warn">
+            {t("gpu.cudaMissing")}
+          </div>
+        )}
+      </div>
+
+      {!isPlaceholder && (
+        <div className="settings-footer">
+          <button
+            type="button"
+            className="btn-cosmic"
+            disabled={generateDisabled}
+            onClick={onGenerate}
+          >
+            <SparkleIcon size={16} />
+            {isGenerating
+              ? isRefine
+                ? "Refining…"
+                : "Generating…"
+              : !hasInput
+                ? isRefine
+                  ? !refineMeshFile
+                    ? t("generate.missing.coarseMesh")
+                    : t("generate.missing.colorOrClay")
+                  : isMultiView
+                    ? t("generate.missing.multiView")
+                    : t("generate.missing.image")
+                : isRefine
+                  ? "Refine 3D Mesh"
+                  : isMesh
+                    ? "Generate Mesh Model"
+                    : "Generate 3DGS Model"}
+          </button>
+        </div>
+      )}
+    </aside>
+  );
+}

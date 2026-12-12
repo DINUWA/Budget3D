@@ -1,0 +1,16 @@
+# Budget3D Studio backend requirements
+fastapi>=0.115
+uvicorn[standard]>=0.32
+python-multipart>=0.0.12
+
+# Multi-view rendering + TSDF + photometric UV baking
+open3d>=0.20
+trimesh>=4.5
+xatlas>=0.0.11
+plyfile>=1.1
+scipy>=1.17
+pillow>=12.1
+
+# GPU model stack (CUDA build - see setup.ps1)
+# torch + torchvision are installed by setup.ps1 with the cu124 index,
+# not from this file, so the CPU-only version is not picked by mistake.

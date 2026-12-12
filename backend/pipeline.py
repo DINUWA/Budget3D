@@ -1,0 +1,185 @@
+"""Wraps the official Budget3D sampling script as a subprocess.
+
+Runs:
+  python scripts/sample.py --ckpt weights/budget3d_idol.safetensors
+        --image photo.jpg --budget 0.5 [--turbo] [--mode real] [--fast]
+        --out photo.ply
+
+from the cloned repo in third_party/Budget3D, streaming its stdout so the
+API can report stage progress.
+
+After sampling finishes the raw .ply is rotated 180 ° about Z so the model
+stands upright (Y-up) in three.js / glTF / Blender — see ply_transform.py.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import threading
+import time
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO_DIR = Path(__file__).resolve().parent.parent / "third_party" / "Budget3D"
+WEIGHTS_DIR = REPO_DIR / "weights"
+
+CKPT = {
+    "idol": WEIGHTS_DIR / "budget3d_idol.safetensors",
+    "turbo": WEIGHTS_DIR / "budget3d_idol_turbo.safetensors",
+}
+
+# Rough weight of each stage for progress reporting.
+STAGES = [("preprocessing", 0.05), ("sampling", 0.80), ("decoding", 0.10), ("done", 0.05)]
+GPU_LOCK = threading.Lock()  # generation and export must not compete for VRAM
+
+
+@dataclass
+class Job:
+    job_id: str
+    params: dict
+    status: str = "queued"          # queued|preprocessing|sampling|decoding|done|error
+    progress: float = 0.0
+    error: str | None = None
+    output_path: Path | None = None
+    _proc: subprocess.Popen | None = field(default=None, repr=False)
+    _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def snapshot(self) -> dict:
+        return {
+            "job_id": self.job_id,
+            "status": self.status,
+            "progress": round(self.progress, 3),
+            "error": self.error,
+            "result_ready": self.status == "done",
+            "engine": self.params.get("engine", "budget3d"),
+            "result_format": "glb" if self.params.get("engine") in ("trellis2", "pixal3d", "pixal3d_multiview", "direct3d_v3") else "ply",
+            "settings": {k: v for k, v in self.params.items()
+                         if k not in ("image_path", "view_paths") and not k.startswith("_")},
+        }
+
+
+def _set_stage(job: Job, stage: str, base: float):
+    job.status = stage
+    job.progress = max(job.progress, base)
+
+
+def _run(job: Job):
+    acquired = False
+    try:
+        while not job._cancel.is_set():
+            if GPU_LOCK.acquire(timeout=0.25):
+                acquired = True
+                break
+        if job._cancel.is_set():
+            raise RuntimeError("Cancelled")
+        params = job.params
+        model = CKPT["turbo"] if params.get("model") == "turbo" else CKPT["idol"]
+        if not model.exists():
+            raise FileNotFoundError(
+                f"Checkpoint not found: {model}. Run scripts/setup.ps1 first.")
+
+        out_path = Path(__file__).resolve().parent.parent / "outputs" / f"{job.job_id}.ply"
+        out_path.parent.mkdir(exist_ok=True)
+
+        cmd = [
+            (str(REPO_DIR.parent.parent / "backend" / ".venv" / "Scripts" / "python.exe")
+             if getattr(sys, "frozen", False) else sys.executable),
+            "-X", "utf8",
+            "scripts/sample.py",
+            "--ckpt", str(model),
+            "--image", params["image_path"],
+            "--budget", str(params.get("budget", 0.5)),
+            "--out", str(out_path),
+        ]
+        if params.get("model") == "turbo":
+            cmd.append("--turbo")
+        if params.get("mode") == "real":
+            cmd += ["--mode", "real"]
+        if params.get("fast", True):
+            cmd.append("--fast")
+        if params.get("seed") is not None:
+            cmd += ["--seed", str(params["seed"])]
+
+        _set_stage(job, "preprocessing", 0.03)
+        job._proc = subprocess.Popen(
+            cmd, cwd=REPO_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace")
+
+        step_re = re.compile(r"step\s+(\d+)\s*/\s*(\d+)", re.I)
+        stage = "preprocessing"
+        for line in job._proc.stdout:
+            if job._cancel.is_set():
+                job._proc.kill()
+                raise RuntimeError("Cancelled")
+            line = line.strip()
+            print(f"[budget3d {job.job_id}] {line}")
+            if ("sample" in line.lower() or "loaded" in line.lower()
+                    or "euler" in line.lower() or "diffus" in line.lower()):
+                stage = "sampling"
+                _set_stage(job, "sampling", 0.10)
+            m = step_re.search(line)
+            if m and stage == "sampling":
+                cur, total = int(m.group(1)), int(m.group(2))
+                _set_stage(job, "sampling", 0.10 + 0.72 * cur / max(total, 1))
+            if "decod" in line.lower() or "gaussian" in line.lower() or "splat" in line.lower():
+                _set_stage(job, "decoding", 0.85)
+            if "render" in line.lower() or "orbit" in line.lower():
+                _set_stage(job, "decoding", 0.92)
+
+        code = job._proc.wait()
+        if code != 0:
+            raise RuntimeError(f"sample.py exited with code {code}")
+
+        if not out_path.exists():
+            raise RuntimeError("sample.py finished but no .ply was produced")
+
+        # ── Orientation fix ─────────────────────────────────────────────────
+        # Budget3D writes splats in a Y-down frame (head at –Y, feet at +Y).
+        # Rotate 180 ° about Z so the character stands upright in the Y-up
+        # coordinate system used by three.js, glTF, Blender and OBJ/GLB.
+        try:
+            import ply_transform
+            ply_transform.make_y_up(out_path)
+            print(f"[budget3d {job.job_id}] orientation fixed (Y-up)")
+        except Exception as exc:  # noqa: BLE001
+            # Non-fatal: viewer will show it upside-down but the file is usable.
+            print(f"[budget3d {job.job_id}] WARNING: orientation fix failed: {exc}")
+
+        _set_stage(job, "done", 1.0)
+        job.status = "done"
+        job.output_path = out_path
+        try:
+            import json
+            meta = {
+                "engine": "budget3d",
+                **{k: v for k, v in params.items() if k not in ("image_path", "view_paths") and not k.startswith("_")},
+            }
+            out_path.with_suffix(".json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[budget3d {job.job_id}] WARNING: metadata write failed: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        # Stop a sampler left running after a logging or pipeline failure.
+        if job._proc is not None and job._proc.poll() is None:
+            job._proc.kill()
+            job._proc.wait()
+        if job._cancel.is_set():
+            job.status = "error"
+            job.error = "cancelled"
+        else:
+            job.status = "error"
+            job.error = str(exc)
+    finally:
+        if acquired:
+            GPU_LOCK.release()
+
+
+def start_job(job: Job):
+    threading.Thread(target=_run, args=(job,), daemon=True).start()
+
+
+def cancel_job(job: Job):
+    job._cancel.set()
+    if job._proc and job._proc.poll() is None:
+        job._proc.kill()

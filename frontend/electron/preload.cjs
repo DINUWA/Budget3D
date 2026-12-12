@@ -1,0 +1,7 @@
+const { contextBridge } = require("electron");
+
+contextBridge.exposeInMainWorld("budget3d", {
+  platform: process.platform,
+  apiUrl: process.argv.includes("--budget3d-portable") ? "http://127.0.0.1:8643" : "http://127.0.0.1:8642",
+  versions: process.versions,
+});

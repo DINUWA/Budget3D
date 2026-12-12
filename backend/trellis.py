@@ -1,0 +1,144 @@
+"""Launch TRELLIS.2 / Pixal3D in its own environment, sharing Budget3D's GPU queue."""
+import json
+import os
+import subprocess
+import threading
+from collections import deque
+from pathlib import Path
+
+ROOT = Path(os.environ.get("BUDGET3D_TRELLIS_ROOT", Path(__file__).resolve().parents[1]))
+PYTHON = ROOT / "backend/.venv-trellis/Scripts/python.exe"
+MODELS = ROOT / "third_party/ComfyUI/models"
+GLB_ENGINES = ("trellis2", "pixal3d", "pixal3d_multiview")
+
+COMMON_WEIGHTS = [
+    "vae/budget3d_trellis_shape_vae.safetensors",
+    "vae/budget3d_trellis_texture_vae.safetensors",
+    "clip_vision/dino_v3_L_naf_fp32.safetensors",
+]
+ENGINE_WEIGHTS = {
+    "trellis2": COMMON_WEIGHTS + [
+        "diffusion_models/budget3d_trellis_shape_bf16.safetensors",
+        "diffusion_models/budget3d_trellis_texture_512_bf16.safetensors",
+        "diffusion_models/budget3d_trellis_texture_1024_bf16.safetensors",
+    ],
+    "pixal3d": COMMON_WEIGHTS + [
+        "diffusion_models/pixal3d_int8_convrot.safetensors",
+    ],
+    "pixal3d_multiview": COMMON_WEIGHTS + [
+        "diffusion_models/pixal3d_multiview_int8_convrot.safetensors",
+    ],
+}
+REQUIRED = ENGINE_WEIGHTS["trellis2"]
+BIREFNET_WEIGHT = "background_removal/birefnet.safetensors"
+
+
+def engine_status(engine="trellis2"):
+    weights = ENGINE_WEIGHTS.get(engine)
+    if weights is None:
+        raise ValueError(f"Unknown engine: {engine}")
+    missing = [name for name in weights if not (MODELS / name).exists()]
+    runtime_ready = PYTHON.exists() and (ROOT / "backend/.trellis-ready.json").exists()
+    is_pixal = engine in ("pixal3d", "pixal3d_multiview")
+    return {
+        "ready": runtime_ready and not missing,
+        "runtime_ready": runtime_ready,
+        "missing_weights": missing,
+        "bg_removal_ready": (MODELS / BIREFNET_WEIGHT).exists(),
+        "resolutions": [512, 1024, 1536] if is_pixal else [512, 1024],
+        "texture_sizes": [1024, 2048, 4096],
+        "precision": "int8_convrot" if is_pixal else "bf16",
+        "local_weights": str(ROOT / "TRELLIS.2"),
+    }
+
+
+def status():
+    return engine_status("trellis2")
+
+
+def worker_failure(code, tail, log):
+    native_code = code & 0xFFFFFFFF
+    if native_code == 0xC0000005:
+        detail = "PyTorch native access violation"
+    elif code == 0:
+        detail = "No GLB output was produced"
+    else:
+        detail = "Worker exited unexpectedly"
+    return (f"TRELLIS failed: {detail} (exit {code}, 0x{native_code:08X}).\n"
+            + "\n".join(tail) + f"\nLog: {log}")
+
+
+def run(job):
+    from pipeline import GPU_LOCK
+    acquired = False
+    tail = deque(maxlen=16)
+    output = Path(job.params.get("_output_dir", ROOT / "outputs")) / f"{job.job_id}.glb"
+    log = output.with_suffix(".log")
+    try:
+        while not job._cancel.is_set():
+            if GPU_LOCK.acquire(timeout=.25):
+                acquired = True
+                break
+        if job._cancel.is_set():
+            return
+        p = job.params
+        engine = p.get("engine", "trellis2")
+        output.parent.mkdir(exist_ok=True)
+        cmd = [str(PYTHON), "-u", "-X", "utf8", "-X", "faulthandler", str(ROOT / "backend/trellis_worker.py"),
+               "--engine", engine, "--output", str(output),
+               "--resolution", str(p["resolution"]), "--texture-size", str(p["texture_size"]),
+               "--seed", str(p["seed"]), "--steps", str(p["steps"]),
+               "--target-faces", str(p["target_faces"]), "--offload" if p["offload"] else "--no-offload",
+               "--remove-bg" if p.get("remove_bg", False) else "--no-remove-bg",
+               "--smooth-normals" if p.get("smooth_normals", True) else "--no-smooth-normals",
+               "--clean-surface" if p.get("clean_surface", True) else "--no-clean-surface"]
+        if p.get("fov") is not None:
+            cmd += ["--fov", str(p["fov"])]
+        if engine == "pixal3d_multiview":
+            for view, path in p.get("view_paths", {}).items():
+                if path:
+                    cmd += [f"--{view}", path]
+        else:
+            cmd += ["--image", p["image_path"]]
+        env = {**os.environ, "PYTHONNOUSERSITE": "1", "PYTHONPATH": "", "HF_HUB_OFFLINE": "1"}
+        job.status = "preprocessing"
+        with log.open("w", encoding="utf-8") as handle:
+            job._proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                                         creationflags=subprocess.CREATE_NO_WINDOW)
+            for line in job._proc.stdout:
+                handle.write(line)
+                handle.flush()
+                if job._cancel.is_set():
+                    break
+                if line.startswith("TRELLIS_EVENT "):
+                    event = json.loads(line.removeprefix("TRELLIS_EVENT "))
+                    if event["status"] != "done":
+                        job.status = event["status"]
+                    job.progress = max(job.progress, event["progress"])
+                else:
+                    tail.append(line.strip())
+            code = job._proc.wait()
+            handle.write(f"\nWORKER_EXIT {code} (0x{code & 0xFFFFFFFF:08X})\n")
+        if job._cancel.is_set():
+            return
+        if code != 0 or not output.exists():
+            raise RuntimeError(worker_failure(code, tail, log))
+        job.output_path = output
+        job.progress = 1
+        job.status = "done"
+    except Exception as exc:
+        job.error = str(exc)
+        job.status = "error"
+    finally:
+        if job._proc is not None and job._proc.poll() is None:
+            job._proc.kill()
+            job._proc.wait()
+        if job._cancel.is_set():
+            job.status, job.error = "error", "cancelled"
+        if acquired:
+            GPU_LOCK.release()
+
+
+def start_job(job):
+    threading.Thread(target=run, args=(job,), daemon=True).start()
