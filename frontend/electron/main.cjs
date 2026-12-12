@@ -36,7 +36,7 @@ function startBackend() {
   backendProc = spawn(exePath, portable ? [path.join(portableRoot, "backend", "app.py")] : [], {
     cwd: portable ? portableRoot : path.dirname(exePath),
     env: portable ? { ...process.env, BUDGET3D_PORT: "8643", HF_HUB_CACHE: path.join(portableRoot, "hub"), HF_HUB_OFFLINE: "1", PYTHONNOUSERSITE: "1", PYTHONPATH: "",
-      BUDGET3D_TRELLIS_ROOT: path.resolve(process.resourcesPath, "..", "..") } : process.env,
+      BUDGET3D_TRELLIS_ROOT: fs.existsSync(path.join(portableRoot, "standalone.flag")) ? portableRoot : path.resolve(process.resourcesPath, "..", "..") } : process.env,
     stdio: "pipe",
     windowsHide: true,
   });
