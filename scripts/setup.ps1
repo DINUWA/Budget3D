@@ -1,3 +1,5 @@
+param([switch]$RuntimeOnly)
+
 # Budget3D Studio - Windows 11 one-shot setup
 # Usage: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 
@@ -49,14 +51,18 @@ Info "Installing backend + idol-sdk requirements"
 & $Pip install plyfile
 Pop-Location
 
-Info "Downloading Budget3D weights (~1.5 GB each; script avoids the CLI's Windows console encoding bug)"
-$Py = "$Root\backend\.venv\Scripts\python.exe"
-& $Py -X utf8 "$Root\scripts\download_weights.py"
+if (-not $RuntimeOnly) {
+    Info "Downloading Budget3D weights (~1.5 GB each; script avoids the CLI's Windows console encoding bug)"
+    $Py = "$Root\backend\.venv\Scripts\python.exe"
+    & $Py -X utf8 "$Root\scripts\download_weights.py"
 
-Info "Converting DINOv3 image encoder (one-time)"
-Push-Location "$Root\third_party\Budget3D"
-& $Py scripts/convert_dinov3_to_hf.py --model-name vith16plus_lvd1689m --save-dir weights/dinov3
-Pop-Location
+    Info "Converting DINOv3 image encoder (one-time)"
+    Push-Location "$Root\third_party\Budget3D"
+    & $Py scripts/convert_dinov3_to_hf.py --model-name vith16plus_lvd1689m --save-dir weights/dinov3
+    Pop-Location
+} else {
+    Write-Host 'Skipping model downloads and conversion.'
+}
 
 Info "Checking CUDA availability inside the venv"
 & $Py -c "import torch; print('CUDA available:', torch.cuda.is_available(), '-', torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')"

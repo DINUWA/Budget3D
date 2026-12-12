@@ -1,3 +1,5 @@
+param([switch]$RuntimeOnly)
+
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
@@ -18,10 +20,15 @@ if (-not (Test-Path -LiteralPath $TrellisPython)) {
 if ($LASTEXITCODE) { throw 'Installing CUDA PyTorch failed' }
 & $Uv pip install --python $TrellisPython --cache-dir $Cache -r backend/requirements-trellis.txt
 if ($LASTEXITCODE) { throw 'Installing TRELLIS dependencies failed' }
-& $TrellisPython -u scripts/prepare_trellis.py
-if ($LASTEXITCODE) { throw 'Preparing TRELLIS weights failed' }
+if (-not $RuntimeOnly) {
+    & $TrellisPython -u scripts/prepare_trellis.py
+    if ($LASTEXITCODE) { throw 'Preparing TRELLIS weights failed' }
+} else {
+    Write-Host 'Skipping model downloads and conversion.'
+}
+
 & $TrellisPython -u backend/trellis_worker.py --check
 if ($LASTEXITCODE) { throw 'TRELLIS runtime check failed' }
 $Revision = git -C third_party/ComfyUI rev-parse HEAD
 @{ comfy_commit = $Revision; torch = '2.9.1+cu128' } | ConvertTo-Json | Set-Content -LiteralPath backend/.trellis-ready.json -Encoding utf8
-Write-Host 'TRELLIS is ready. Restart the app/backend to refresh its status.'
+Write-Host 'TRELLIS runtime is ready. Restart the app/backend to refresh its status.'

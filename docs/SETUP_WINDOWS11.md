@@ -111,3 +111,18 @@ Installer size: **~300–500 MB** (AI weights bundle නොවේ).
 | `torch.compile` fail | Advanced එකේ "Fast inference" එක off කරන්න (Windows මත Triton issues සාමාන්‍යයි) |
 | Weights download fail | `huggingface-cli download BudgetAny/Budget3D-Idol ...` අතින් run කරන්න |
 | Electron window එක white | Backend එක run වෙනවද බලන්න (`http://127.0.0.1:8642/api/health` browser එකේ open කරලා) |
+
+## Preparing a runtime without model weights
+
+For staging, run each setup script with its existing developer prerequisites.
+
+```powershell
+.\scripts\setup.ps1 -RuntimeOnly
+.\scripts\setup_trellis.ps1 -RuntimeOnly
+```
+
+These commands still download code and dependencies and run runtime checks.
+They skip checkpoint downloads, DINOv3 conversion and TRELLIS weight preparation.
+Without the switch, setup retains its original model preparation steps.
+The installer still needs to package the runtimes. On a clean machine Budget3D
+also needs the converted DINOv3 encoder and FLUX.2 VAE before offline inference.
