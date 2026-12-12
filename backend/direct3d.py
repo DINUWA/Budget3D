@@ -63,8 +63,8 @@ def find_models_dir(d3d_dir: Path | None = None) -> Path:
     env_models = os.environ.get("BUDGET3D_DIRECT3D_MODELS")
     if env_models:
         return Path(env_models)
-    if storage.CUSTOM:
-        return storage.DATA / "models/Direct3D-V3"
+    if storage.MODELS:
+        return storage.MODELS / "Direct3D-V3"
     local_models = ROOT / "third_party/ComfyUI/models/Direct3D-V3"
     if (local_models / "model_index.json").is_file():
         return local_models

@@ -11,10 +11,14 @@ def storage_path(relative, legacy):
     return DATA / relative if CUSTOM else legacy
 
 
+MODEL_OVERRIDE = os.environ.get("BUDGET3D_MODELS_DIR")
+MODELS = Path(MODEL_OVERRIDE).expanduser().resolve() if MODEL_OVERRIDE else (DATA / "models" if CUSTOM else None)
+
+
 def mesh_models(root):
-    return storage_path("models/mesh", root / "third_party/ComfyUI/models")
+    return MODELS / "mesh" if MODELS else root / "third_party/ComfyUI/models"
 
 
-IDOL = storage_path("models/budget3d", RUNTIME / "third_party/Budget3D/weights")
+IDOL = MODELS / "budget3d" if MODELS else RUNTIME / "third_party/Budget3D/weights"
 OUTPUTS = DATA / "outputs"
 UPLOADS = DATA / "uploads"

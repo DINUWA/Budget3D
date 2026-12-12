@@ -82,7 +82,12 @@ class ModelManagerApiTests(unittest.TestCase):
             folder = Path(cmd[-1]) / "vith16plus_lvd1689m"
             folder.mkdir()
             for item in ("model.safetensors", "preprocessor_config.json", "config.json"):
-                (folder / item).write_bytes(b"fixture")
+                if item.endswith(".json"):
+                    (folder / item).write_bytes(b"{}")
+                else:
+                    from safetensors.numpy import save_file
+                    import numpy as np
+                    save_file({"test": np.ones(1)}, folder / item)
             from unittest.mock import MagicMock
             proc = MagicMock(returncode=0)
             proc.poll.return_value = 0

@@ -72,3 +72,36 @@ continues to override the Direct3D-V3 model path when set.
 
 Run node --test frontend/tests/storage.test.cjs and the Python unittest
 suite in backend/tests before building. The Phase 1 installer is unchanged.
+
+## Phase 2 Model Management
+
+In Settings > Model Management, choose a model folder and restart Studio.
+Use default restores the original storage choice after restart. Changing the
+folder never moves or deletes existing models. Select the previous folder
+to use them again. Outputs and uploads stay in their existing location.
+The app stores this preference in model-folder.txt in Electron userData.
+BUDGET3D_DIRECT3D_MODELS remains an explicit per-engine override.
+
+Download estimates include missing shared groups. They use approximate
+whole-group sizes, so a partially installed model can need less bandwidth.
+The free-space figure refers to the target volume. Allow additional room
+for cached source files, DINOv3 conversion and temporary repair files.
+
+Pause applies to direct HTTP file transfers, including mesh source files.
+Resume requests a byte range with a strong ETag. If the server ignores
+ranges, changes the validator or provides none, the file starts over.
+Retry an interrupted installation using Download or Complete Install.
+Conversion and repacking are cancellable and restart that step from scratch.
+
+Verify & repair checks JSON and safetensors structure, compares SHA-256
+records and reinstalls damaged files including shared dependencies. A file
+without a record gets a local baseline after format validation. An upstream
+SHA-256 is checked when supplied in the final X-Linked-Etag response header.
+Local hashes detect later changes but do not authenticate the publisher.
+Remove dependent models before uninstalling shared groups. Model removal
+does not clear shared source caches.
+
+For an isolated test from the installed resources/studio directory, invoke
+python/python.exe -I -B with the absolute path to scripts/check_model_storage.py.
+It uses a temporary custom directory and loopback HTTP fixture to install,
+damage, repair and remove a small safetensors file.

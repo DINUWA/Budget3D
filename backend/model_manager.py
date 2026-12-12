@@ -9,7 +9,7 @@ import tempfile
 import struct
 import threading
 import time
-import urllib.request
+import model_transfer as transfer
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +28,10 @@ HF_BUDGET3D_TURBO = "https://huggingface.co/BudgetAny/Budget3D-Idol-Turbo/resolv
 HF_DIRECT3D_INT8 = "https://huggingface.co/MostAadTech/Direct3D-V3-INT8/resolve/main"
 
 
+class TransferStop(threading.Event):
+    paused = False
+
+
 @dataclass
 class InstallTask:
     model_id: str
@@ -35,7 +39,8 @@ class InstallTask:
     progress: float = 0.0
     message: str = ""
     error: str | None = None
-    _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+    repair: bool = False
+    _cancel: TransferStop = field(default_factory=TransferStop, repr=False)
 
     def snapshot(self) -> dict:
         return {
@@ -44,6 +49,7 @@ class InstallTask:
             "progress": round(self.progress, 4),
             "message": self.message,
             "error": self.error,
+            "repair": self.repair,
         }
 
 
@@ -297,6 +303,26 @@ def _find_spec(model_id: str) -> dict | None:
     return None
 
 
+# Decimal GB for a fresh download. Conversion and repacking need extra disk space.
+DOWNLOAD_GB = {"budget3d_shared": 5.8, "budget3d_idol": 1.5, "budget3d_turbo": 1.62,
+               "mesh_common": 3.26, "trellis2": 12.93, "birefnet": 0.444,
+               "pixal3d": 5.59, "pixal3d_multiview": 5.59, "direct3d_v3": 7.2}
+
+
+def _items(spec):
+    return spec.get("aux_files", []) + spec["files"]
+
+
+def _present(item):
+    path = item["path"]
+    return path.is_file() and path.stat().st_size > 0
+
+
+def _dependents(model_id, specs):
+    return [s["name"] for s in specs if model_id in s.get("requires", [])
+            and any(_present(item) for item in s["files"])]
+
+
 def list_models() -> list[dict]:
     specs = _model_specs()
     out = []
@@ -304,9 +330,9 @@ def list_models() -> list[dict]:
         file_infos = []
         total_size = 0
         installed_count = 0
-        for item in spec["files"]:
+        for item in _items(spec):
             p: Path = item["path"]
-            exists = p.is_file()
+            exists = _present(item)
             size = p.stat().st_size if exists else 0
             if exists:
                 installed_count += 1
@@ -316,9 +342,9 @@ def list_models() -> list[dict]:
                 "exists": exists,
                 "size_bytes": size,
             })
-        total_files = len(spec["files"])
-        deps_ready = all(item["path"].is_file() for dep in spec.get("requires", [])
-                         for item in _find_spec(dep)["files"])
+        total_files = len(_items(spec))
+        deps = [s for s in specs if s["id"] in spec.get("requires", [])]
+        deps_ready = all(_present(item) for dep in deps for item in _items(dep))
         installed = installed_count == total_files and deps_ready
         partial = installed_count > 0 and not installed
         with TASKS_LOCK:
@@ -330,6 +356,11 @@ def list_models() -> list[dict]:
             "category": spec["category"],
             "description": spec["description"],
             "requires": spec.get("requires", []),
+            "required_by": _dependents(spec["id"], specs),
+            "dependencies": [dep["name"] for dep in deps],
+            "download_estimate": int(1e9 * sum(DOWNLOAD_GB[s["id"]] for s in [spec, *deps]
+                                               if not all(map(_present, _items(s))))),
+            "free_bytes": transfer.free_bytes(spec["files"][0]["path"].parent),
             "installed": installed,
             "partially_installed": partial,
             "size_bytes": total_size,
@@ -339,40 +370,7 @@ def list_models() -> list[dict]:
     return out
 
 
-def _download_file(
-    url: str,
-    dest: Path,
-    cancel_event: threading.Event,
-    on_progress: Callable[[int, int | None], None],
-) -> None:
-    if dest.is_file():
-        return
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".download")
-    req = urllib.request.Request(url, headers={"User-Agent": "Budget3D-Studio/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            length_hdr = resp.headers.get("Content-Length")
-            total = int(length_hdr) if length_hdr and length_hdr.isdigit() else None
-            done = 0
-            chunk_size = 1024 * 1024
-            with tmp.open("wb") as out:
-                while True:
-                    if cancel_event.is_set():
-                        raise RuntimeError("Cancelled")
-                    chunk = resp.read(chunk_size)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-                    done += len(chunk)
-                    on_progress(done, total)
-        if not done or (total and done != total):
-            raise RuntimeError("Incomplete download")
-        tmp.replace(dest)
-    except Exception:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
-        raise
+_download_file = transfer.download
 
 
 def _ensure_repack_source(
@@ -380,14 +378,17 @@ def _ensure_repack_source(
     origin: str,
     cancel_event: threading.Event,
     on_progress: Callable[[int, int | None], None],
+    repair=False,
 ) -> Path:
     if origin == "trellis1":
         local = storage.storage_path(".runtime-cache/trellis", trellis.ROOT / ".runtime-cache/trellis") / filename
         url = f"{HF_TRELLIS1}/{filename}"
     else:
-        local = trellis.ROOT / "TRELLIS.2/ckpts" / filename
+        local = storage.storage_path(".runtime-cache/trellis2", trellis.ROOT / "TRELLIS.2/ckpts") / filename
         url = f"{HF_TRELLIS2}/{filename}"
-    if not local.is_file():
+    if storage.MODEL_OVERRIDE:
+        local = storage.MODELS / ".cache" / origin / filename
+    if not local.is_file() or (repair and not transfer.valid(local, cancel_event)):
         _download_file(url, local, cancel_event, on_progress)
     return local
 
@@ -398,8 +399,6 @@ def _repack_safetensors(
     metadata: dict | None,
     cancel_event: threading.Event,
 ) -> None:
-    if destination.is_file():
-        return
     header = {}
     offset = 0
     inputs = []
@@ -420,7 +419,9 @@ def _repack_safetensors(
     encoded = json.dumps(header, separators=(",", ":")).encode()
     encoded += b" " * (-len(encoded) % 8)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    tmp = destination.with_suffix(".partial")
+    if transfer.free_bytes(destination.parent) < offset + len(encoded) + 8:
+        raise RuntimeError(f"Not enough disk space to assemble {destination.name}")
+    tmp = transfer.side(destination, ".partial")
     try:
         with tmp.open("wb") as target:
             target.write(struct.pack("<Q", len(encoded)))
@@ -436,7 +437,7 @@ def _repack_safetensors(
                             raise ValueError(f"Truncated checkpoint: {path}")
                         target.write(chunk)
                         remaining -= len(chunk)
-        tmp.replace(destination)
+        transfer.publish(tmp, destination, cancel_event)
     except Exception:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
@@ -452,9 +453,13 @@ def _install_spec_files(spec: dict, task: InstallTask, step_offset: float, step_
         dest: Path = item["path"]
         base_prog = step_offset + step_span * (idx / total_items)
         item_span = step_span / total_items
-        if dest.is_file():
-            task.progress = base_prog + item_span
-            continue
+        if _present(item):
+            if task.repair:
+                task.status = "installing"
+                task.message = f"Verifying {item['label']}…"
+            if not task.repair or transfer.valid(dest, task._cancel):
+                task.progress = base_prog + item_span
+                continue
 
         if "url" in item:
             task.status = "downloading"
@@ -484,7 +489,7 @@ def _install_spec_files(spec: dict, task: InstallTask, step_offset: float, step_
                     if proc.returncode:
                         raise RuntimeError("DINOv3 conversion failed. Check network and free disk space.")
                 for name in ("config.json", "preprocessor_config.json", "model.safetensors"):
-                    (Path(tmp) / dest.parent.name / name).replace(dest.parent / name)
+                    transfer.publish(Path(tmp) / dest.parent.name / name, dest.parent / name, task._cancel)
         elif "repack" in item:
             task.status = "installing"
             repack_cfg = item["repack"]
@@ -493,6 +498,7 @@ def _install_spec_files(spec: dict, task: InstallTask, step_offset: float, step_
                 fname, prefix = src_entry[0], src_entry[1]
                 origin = src_entry[2] if len(src_entry) > 2 else "trellis2"
                 task.message = f"Preparing {fname}…"
+                task.status = "downloading"
                 src_path = _ensure_repack_source(
                     fname,
                     origin,
@@ -502,14 +508,16 @@ def _install_spec_files(spec: dict, task: InstallTask, step_offset: float, step_
                         "message",
                         f"Downloading {lbl} ({d // 1048576}" + (f"/{t // 1048576}" if t else "") + " MB)…",
                     ),
+                    repair=task.repair,
                 )
                 resolved_sources.append((src_path, prefix))
+            task.status = "installing"
             task.message = f"Installing {item['label']}…"
             _repack_safetensors(resolved_sources, dest, repack_cfg.get("metadata"), task._cancel)
         task.progress = min(0.99, base_prog + item_span)
 
 
-def start_install(model_id: str) -> InstallTask:
+def start_install(model_id: str, repair=False) -> InstallTask:
     spec = _find_spec(model_id)
     if spec is None:
         raise KeyError(f"Unknown model: {model_id}")
@@ -520,7 +528,9 @@ def start_install(model_id: str) -> InstallTask:
         existing = TASKS.get(model_id)
         if existing and existing.status in ("downloading", "installing"):
             return existing
-        task = InstallTask(model_id=model_id, status="downloading", progress=0.01, message="Starting…")
+        resume_repair = existing and existing.status == "paused" and existing.repair
+        task = InstallTask(model_id=model_id, repair=repair or bool(resume_repair),
+                           status="downloading", progress=0.01, message="Starting…")
         TASKS[model_id] = task
 
     def worker():
@@ -534,9 +544,12 @@ def start_install(model_id: str) -> InstallTask:
             _install_spec_files(spec, task, len(deps) / total_steps, 1 / total_steps)
             task.status = "done"
             task.progress = 1.0
-            task.message = "Installed"
+            task.message = "Verified and repaired" if task.repair else "Installed"
         except Exception as exc:  # noqa: BLE001
-            if task._cancel.is_set():
+            if getattr(task._cancel, "paused", False):
+                task.status = "paused"
+                task.message = "Paused"
+            elif task._cancel.is_set():
                 task.status = "cancelled"
                 task.message = "Cancelled"
             else:
@@ -546,6 +559,16 @@ def start_install(model_id: str) -> InstallTask:
 
     threading.Thread(target=worker, daemon=True).start()
     return task
+
+
+def pause_install(model_id):
+    with TASKS_LOCK:
+        task = TASKS.get(model_id)
+        if not task or task.status != "downloading":
+            raise RuntimeError("Only active downloads can be paused.")
+        task._cancel.paused = True
+        task._cancel.set()
+        return task
 
 
 def cancel_install(model_id: str) -> InstallTask | None:
@@ -561,18 +584,23 @@ def uninstall_model(model_id: str) -> dict:
     if spec is None:
         raise KeyError(f"Unknown model: {model_id}")
     with TASKS_LOCK:
-        task = TASKS.get(model_id)
         if any(t.status in ("downloading", "installing") for t in TASKS.values()):
             raise RuntimeError("Cannot uninstall while installation is in progress.")
+        users = _dependents(model_id, _model_specs())
+        if users:
+            raise RuntimeError("Uninstall dependent models first: " + ", ".join(users))
         TASKS.pop(model_id, None)
+        return _remove_files(spec, model_id)
 
+
+def _remove_files(spec, model_id):
     removed = []
-    for item in spec["files"]:
+    for item in _items(spec):
         p: Path = item["path"]
         if p.is_file():
             p.unlink()
             removed.append(item["label"])
-        for suffix in (".download", ".partial"):
+        for suffix in (".download", ".download.etag", ".sha256", ".partial"):
             tmp = p.with_suffix(p.suffix + suffix)
             if tmp.exists():
                 tmp.unlink(missing_ok=True)

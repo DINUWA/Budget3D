@@ -13,6 +13,17 @@ class StorageTests(unittest.TestCase):
             directory = Path(tmp) / "User Data"
             subprocess.run([sys.executable, "-B", "-c", """
 from pathlib import Path
+import os, direct3d, trellis, pipeline, storage_paths
+
+root = Path(os.environ["BUDGET3D_MODELS_DIR"])
+assert storage_paths.OUTPUTS.parent != root
+assert pipeline.WEIGHTS_DIR == root / "budget3d"
+assert trellis.MODELS == root / "mesh"
+assert direct3d.find_models_dir() == root / "Direct3D-V3"
+"""], cwd=backend, env=dict(os.environ, BUDGET3D_MODELS_DIR=str(directory),
+                           BUDGET3D_DIRECT3D_MODELS=""), check=True)
+            subprocess.run([sys.executable, "-B", "-c", """
+from pathlib import Path
 import os
 import app, direct3d, model_manager, pipeline, trellis, storage_paths
 
@@ -33,5 +44,5 @@ target.write_bytes(b"fixture")
 assert trellis.status()["bg_removal_ready"]
 model_manager.uninstall_model("birefnet")
 assert not target.exists()
-"""], cwd=backend, env=dict(os.environ, BUDGET3D_DATA_DIR=str(directory),
+"""], cwd=backend, env=dict(os.environ, BUDGET3D_DATA_DIR=str(directory), BUDGET3D_MODELS_DIR="",
                            BUDGET3D_DIRECT3D_MODELS=""), check=True)

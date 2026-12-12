@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { cancelModelInstall, installModel, listModels, uninstallModel } from "../api.js";
+import { pauseModelInstall, cancelModelInstall, installModel, listModels, uninstallModel } from "../api.js";
 import { SUPPORTED_LANGUAGES, useLanguage } from "../i18n.jsx";
 import { RefreshIcon } from "./Icons.jsx";
 
@@ -7,7 +7,7 @@ function formatBytes(bytes) {
   if (!bytes) return "0 B";
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GiB`;
 }
 
 export default function SettingsModal({
@@ -21,6 +21,7 @@ export default function SettingsModal({
   const { lang, setLang, t } = useLanguage();
   const [tab, setTab] = useState("general"); // general | models
   const [models, setModels] = useState([]);
+  const [pendingFolder, setPendingFolder] = useState("");
   const [loading, setLoading] = useState(false);
   const [actionError, setActionError] = useState("");
   const [confirmUninstallId, setConfirmUninstallId] = useState(null);
@@ -74,20 +75,27 @@ export default function SettingsModal({
 
   if (!open) return null;
 
-  async function handleInstall(modelId) {
+  async function changeFolder(reset) {
+    try {
+      const folder = await window.budget3d.chooseModels(reset);
+      if (folder) setPendingFolder(folder);
+    } catch (e) { setActionError(e.message); }
+  }
+
+  async function handleInstall(modelId, repair = false) {
     setActionError("");
     try {
-      await installModel(modelId);
+      await installModel(modelId, repair);
       await refreshModels();
     } catch (e) {
       setActionError(e.message || "Failed to start install");
     }
   }
 
-  async function handleCancel(modelId) {
+  async function handleCancel(modelId, pause = false) {
     setActionError("");
     try {
-      await cancelModelInstall(modelId);
+      await (pause ? pauseModelInstall : cancelModelInstall)(modelId);
       await refreshModels();
     } catch (e) {
       setActionError(e.message || "Failed to cancel");
@@ -244,6 +252,16 @@ export default function SettingsModal({
                   Model folder · {backend.model_directory}
                 </div>
               )}
+              {window.budget3d?.chooseModels && (
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+                  <button className="btn-ghost" disabled={hasActiveTask || isGenerating} onClick={() => changeFolder(false)}>Choose folder</button>
+                  <button className="btn-ghost" disabled={hasActiveTask || isGenerating} onClick={() => changeFolder(true)}>Use default</button>
+                  <div className="model-card-desc" style={{ overflowWrap: "anywhere" }}>
+                    {pendingFolder ? `Restart to use ${pendingFolder}. ` : "Changes apply after restart. "}
+                    Existing files stay in place.
+                  </div>
+                </div>
+              )}
               <div className="model-list">
                 {models.map((m) => {
                   const busy =
@@ -271,9 +289,19 @@ export default function SettingsModal({
                             )}
                           </div>
                           <div className="model-card-desc">{m.description}</div>
+                          <div className="model-card-desc">
+                            {m.download_estimate > 0 && `Estimated ~${formatBytes(m.download_estimate)} download · `}
+                            {formatBytes(m.free_bytes)} free
+                            {m.dependencies?.length > 0 && ` · Requires ${m.dependencies.join(", ")}`}
+                            {m.required_by?.length > 0 && ` · Used by ${m.required_by.join(", ")}`}
+                          </div>
+                          {m.task?.status === "done" && m.task.repair && <div className="model-card-desc">Verification and repair complete</div>}
                         </div>
 
                         <div className="model-card-actions">
+                          {m.task?.status === "downloading" && (
+                            <button className="btn-ghost" onClick={() => handleCancel(m.id, true)}>Pause</button>
+                          )}
                           {busy ? (
                             <button
                               type="button"
@@ -284,11 +312,16 @@ export default function SettingsModal({
                             </button>
                           ) : (
                             <>
-                              {!m.installed && (
+                              {m.task?.status === "paused" ? (
+                                <button className="btn-cosmic compact" disabled={hasActiveTask || isGenerating} onClick={() => handleInstall(m.id, m.task.repair)}>Resume</button>
+                              ) : m.installed ? (
+                                <button className="btn-ghost" disabled={hasActiveTask || isGenerating} onClick={() => handleInstall(m.id, true)}>Verify &amp; repair</button>
+                              ) : (
                                 <button
                                   type="button"
                                   className="btn-cosmic compact"
-                                  onClick={() => handleInstall(m.id)}
+                                  disabled={hasActiveTask || isGenerating}
+                                  onClick={() => handleInstall(m.id, m.partially_installed)}
                                 >
                                   {m.partially_installed ? "Complete Install" : "Download & Install"}
                                 </button>
@@ -300,7 +333,7 @@ export default function SettingsModal({
                                     <button
                                       type="button"
                                       className="btn-danger-ghost"
-                                      disabled={isGenerating}
+                                      disabled={isGenerating || hasActiveTask || m.required_by?.length > 0}
                                       onClick={() => handleUninstall(m.id)}
                                     >
                                       Confirm Uninstall
@@ -317,7 +350,7 @@ export default function SettingsModal({
                                   <button
                                     type="button"
                                     className="btn-danger-ghost"
-                                    disabled={isGenerating}
+                                    disabled={isGenerating || hasActiveTask || m.required_by?.length > 0}
                                     onClick={() => setConfirmUninstallId(m.id)}
                                   >
                                     Uninstall
@@ -328,7 +361,7 @@ export default function SettingsModal({
                         </div>
                       </div>
 
-                      {busy && (
+                      {(busy || m.task?.status === "paused") && (
                         <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
                           <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.72rem", color: "var(--dim)" }}>
                             <span>{m.task.message || "Installing…"}</span>

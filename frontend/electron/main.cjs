@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, ipcMain } = require("electron");
+const { app, BrowserWindow, shell, ipcMain, dialog } = require("electron");
 const path = require("path");
 const { spawn } = require("child_process");
 const fs = require("fs");
@@ -10,6 +10,13 @@ const portablePython = path.join(portableRoot, "python", "python.exe");
 const portable = !isDev && fs.existsSync(portablePython);
 const standalone = portable && fs.existsSync(path.join(portableRoot, "standalone.flag"));
 const dataDir = standalone ? require("./storage.cjs")(portableRoot, process.env) : "";
+const preferences = path.join(app.getPath("userData"), "model-folder.txt");
+function selectedModels() {
+  if (!standalone || !fs.existsSync(preferences)) return "";
+  const folder = fs.readFileSync(preferences, "utf8").trim();
+  return path.isAbsolute(folder) ? folder : "";
+}
+const modelFolder = selectedModels();
 const API_URL = "http://127.0.0.1:" + (portable ? 8643 : 8642);
 const DEV_URL = process.env.VITE_DEV_SERVER_URL || "http://localhost:5173";
 
@@ -38,6 +45,7 @@ function startBackend() {
   backendProc = spawn(exePath, portable ? [path.join(portableRoot, "backend", "app.py")] : [], {
     cwd: portable ? portableRoot : path.dirname(exePath),
     env: portable ? { ...process.env, BUDGET3D_PORT: "8643", HF_HUB_CACHE: path.join(dataDir || portableRoot, "hub"),
+      ...(modelFolder ? { BUDGET3D_MODELS_DIR: modelFolder } : {}),
       ...(dataDir ? { BUDGET3D_DATA_DIR: dataDir } : {}), HF_HUB_OFFLINE: "1", PYTHONNOUSERSITE: "1", PYTHONPATH: "",
       BUDGET3D_TRELLIS_ROOT: standalone ? portableRoot : path.resolve(process.resourcesPath, "..", "..") } : process.env,
     stdio: "pipe",
@@ -97,7 +105,7 @@ async function createWindow() {
     backgroundColor: "#0e1014",
     show: false, // show after content loads to avoid white flash
     webPreferences: {
-      additionalArguments: portable ? ["--budget3d-portable"] : [],
+      additionalArguments: standalone ? ["--budget3d-portable", "--studio-storage"] : portable ? ["--budget3d-portable"] : [],
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
@@ -186,6 +194,23 @@ function getErrorHtml(msg) {
 
 // ─── App lifecycle ────────────────────────────────────────────────────────────
 app.whenReady().then(() => {
+  if (standalone) ipcMain.handle("models:choose", async (event, reset) => {
+    if (event.senderFrame !== mainWin?.webContents.mainFrame ||
+        !event.senderFrame.url.startsWith("file:")) throw Error("Unexpected sender");
+    let folder = "";
+    if (!reset) {
+      const result = await dialog.showOpenDialog(mainWin, {
+        title: "Choose model storage (existing files stay in place)",
+        properties: ["openDirectory", "createDirectory"],
+      });
+      if (result.canceled) return null;
+      folder = result.filePaths[0];
+      fs.accessSync(folder, fs.constants.W_OK);
+    }
+    fs.mkdirSync(path.dirname(preferences), { recursive: true });
+    fs.writeFileSync(preferences, folder, "utf8");
+    return folder || "Default location";
+  });
   startBackend();
   createWindow();
 

@@ -199,7 +199,7 @@ def health():
         "gpu": {k: g[k] for k in ("name", "vram_gb", "recommended_preset")},
         "repo_ok": repo_ok,
         "weights_present": weights,
-        "model_directory": str(storage.DATA / "models") if storage.CUSTOM else None,
+        "model_directory": str(storage.MODELS) if storage.MODELS else None,
         "engines": {
             "trellis2": trellis.status(),
             "pixal3d": trellis.engine_status("pixal3d"),
@@ -637,14 +637,24 @@ def list_models():
 
 
 @app.post("/api/models/{model_id}/install")
-def install_model(model_id: str):
+def install_model(model_id: str, repair: bool = False):
+    if repair and any(job.status not in ("done", "error", "cancelled") for job in JOBS.values()):
+        raise HTTPException(409, "Wait for generation to finish before repair.")
     try:
-        task = model_manager.start_install(model_id)
+        task = model_manager.start_install(model_id, repair=repair)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc))
     except KeyError as exc:
         raise HTTPException(404, str(exc))
     return {"ok": True, "task": task.snapshot()}
+
+
+@app.post("/api/models/{model_id}/pause")
+def pause_model_install(model_id: str):
+    try:
+        return model_manager.pause_install(model_id).snapshot()
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
 
 
 @app.post("/api/models/{model_id}/cancel")

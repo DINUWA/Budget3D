@@ -184,8 +184,11 @@ export async function listModels() {
   return data.models || [];
 }
 
-export const installModel = (modelId) =>
-  modelRequest(`/${encodeURIComponent(modelId)}/install`, { method: "POST" });
+export const installModel = (modelId, repair = false) =>
+  modelRequest(`/${encodeURIComponent(modelId)}/install?repair=${repair}`, { method: "POST" });
+
+export const pauseModelInstall = (id) =>
+  modelRequest(`/${encodeURIComponent(id)}/pause`, { method: "POST" });
 
 export const cancelModelInstall = (modelId) =>
   modelRequest(`/${encodeURIComponent(modelId)}/cancel`, { method: "POST" });
