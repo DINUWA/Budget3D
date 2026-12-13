@@ -12,9 +12,12 @@ app.whenReady().then(async () => {
   let mesh = false;
   const mutations = [];
   const preferences = [];
-  ipcMain.handle("studio:distribution", () => ({
-    version: "0.1.0", license: { state: "preview" }, update: { state: "available", version: "0.2.0" },
-  }));
+  const calls = [];
+  ipcMain.handle("studio:distribution", (_, action) => {
+    if (action) calls.push(action);
+    return { version: "0.1.0", license: { state: calls.includes("activate") ? "valid" : "missing" },
+      update: { state: "available", version: "0.2.0", installable: true } };
+  });
   ipcMain.handle("gpu:prefer-amd", (_, value) => {
     preferences.push(value);
     return value;
@@ -91,7 +94,7 @@ app.whenReady().then(async () => {
   await click(primary);
   await wait("document.querySelector('.studio-setup section')?.innerText.includes('ස්ථාපනය')");
   await click(primary);
-  await wait("!document.querySelector('dialog, .settings-modal-card')");
+  await wait("!document.querySelector('dialog[open], .settings-modal-card')");
   await js("localStorage.removeItem('budget3d_setup_v1')");
   mesh = true;
   await load();
@@ -106,6 +109,12 @@ app.whenReady().then(async () => {
   await click(".settings-cat-btn");
   await wait("!!document.querySelector('#save-diagnostics:enabled')");
   await wait("document.querySelector('#distribution-status')?.innerText.includes('0.2.0')");
+  for (const id of ["activate-license", "refresh-update", "install-update"]) {
+    await wait("!!document.querySelector('#" + id + ":enabled')");
+    await click("#" + id);
+  }
+  await wait("!!document.querySelector('#install-update:enabled')");
+  assert.deepEqual(calls, ["activate", "refresh", "install"]);
   const saved = path.join(app.getPath("userData"), "diagnostics.json");
   const download = new Promise(resolve => {
     page.session.once("will-download", (_, item) => {

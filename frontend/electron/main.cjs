@@ -3,9 +3,11 @@ const path = require("path");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const { pathToFileURL } = require("node:url");
-const { licenseStatus, updateStatus } = require("./distribution.cjs");
-// Only ship publisher public keys and an approved HTTPS feed in release builds.
-const distribution = Object.freeze({ licenseKey: null, updateKey: null, feed: null });
+const { licenseStatus, activate, updateStatus } = require("./distribution.cjs");
+const { compatible, installedDigest, stageUpdate } = require("./updater.cjs");
+const distribution = Object.freeze(require("./publisher.json"));
+const boot = process.env.STUDIO_BOOT;
+delete process.env.STUDIO_BOOT;
 const { waitForBackend } = require("./readiness.cjs");
 const instance = require("node:crypto").randomUUID();
 
@@ -129,6 +131,7 @@ async function createWindow() {
     const ready = await waitForBackend(API_URL, backendProc, instance);
     if (!mainWin || mainWin.isDestroyed()) return;
     if (!ready) {
+      if (boot) return app.quit();
       mainWin.loadURL(
         "data:text/html;charset=utf-8," +
           encodeURIComponent(getErrorHtml("Backend did not start. Close other Studio instances and try again."))
@@ -138,7 +141,13 @@ async function createWindow() {
 
     // Load the bundled React app (served by backend static or file://)
     const indexPath = path.join(__dirname, "..", "dist", "index.html");
-    mainWin.loadFile(indexPath);
+    await mainWin.loadFile(indexPath);
+    if (standalone && /^\.studio-update-[a-zA-Z0-9]{6}$/.test(boot)) {
+      const rendered = await mainWin.webContents.executeJavaScript(
+        "new Promise(resolve => setTimeout(() => resolve(!!document.querySelector('#root > *')), 1500))");
+      if (!rendered || !backendProc) return app.quit();
+      fs.writeFileSync(path.join(path.dirname(process.execPath), boot, "ready"), "ok", { flag: "wx" });
+    }
   }
 }
 
@@ -191,20 +200,77 @@ function getErrorHtml(msg) {
 }
 
 // ─── App lifecycle ────────────────────────────────────────────────────────────
-app.whenReady().then(() => {
+async function allowLaunch(directory) {
+  if (distribution.requireLicense !== true) return true;
+  if (!distribution.licenseKey) return false;
+  while ((await licenseStatus(directory, distribution.licenseKey, Math.floor(Date.now() / 1000))).state !== "valid") {
+    if (boot) return false;
+    const choice = await dialog.showOpenDialog({
+      title: "Activate Budget3D Studio with a valid license", properties: ["openFile"],
+      filters: [{ name: "Signed license", extensions: ["json"] }],
+    });
+    if (choice.canceled) return false;
+    try {
+      await activate(directory, choice.filePaths[0], distribution.licenseKey, Math.floor(Date.now() / 1000));
+    } catch {
+      dialog.showErrorBox("Activation failed", "Choose a valid, unexpired Budget3D license or cancel to exit.");
+    }
+  }
+  return true;
+}
+
+app.whenReady().then(async () => {
   if (standalone) {
     const renderer = pathToFileURL(path.join(__dirname, "../dist/index.html")).href;
-    let check;
-    ipcMain.handle("studio:distribution", async event => {
+    let check, busy = false;
+    const version = app.getVersion();
+    const directory = app.getPath("userData");
+    if (!await allowLaunch(directory)) return app.quit();
+    const seconds = () => Math.floor(Date.now() / 1000);
+    function refresh() {
+      const now = seconds();
+      const entry = { time: now };
+      entry.result = updateStatus(distribution, version, now, fetch, offer => {
+        entry.offer = offer;
+      });
+      check = entry;
+      return entry;
+    }
+    refresh();
+    ipcMain.handle("studio:distribution", async (event, action) => {
       if (!event.senderFrame || event.senderFrame !== mainWin?.webContents.mainFrame ||
           event.senderFrame.url !== renderer) throw Error("Unexpected sender");
-      const version = app.getVersion();
-      const now = Math.floor(Date.now() / 1000);
-      if (!check || now - check.time >= 900 || now < check.time) {
-        check = { time: now, result: updateStatus(distribution, version, now) };
-      }
-      const license = await licenseStatus(app.getPath("userData"), distribution.licenseKey, now);
-      return { version, license, update: await check.result };
+      if (busy) throw Error("Distribution operation in progress");
+      busy = true;
+      try {
+        if (action === "activate" && distribution.licenseKey) {
+          const selected = await dialog.showOpenDialog(mainWin, {
+            title: "Activate or renew Budget3D Studio", properties: ["openFile"],
+            filters: [{ name: "Signed license", extensions: ["json"] }],
+          });
+          if (!selected.canceled) await activate(directory, selected.filePaths[0], distribution.licenseKey, seconds());
+        }
+        const now = seconds();
+        const entry = action === "refresh" || now - check.time >= 900 || now < check.time
+          ? refresh() : check;
+        const update = await entry.result;
+        const offer = entry.offer;
+        const installable = !!offer && offer.expires > seconds() && compatible(offer, distribution, installedDigest());
+        if (action === "install") {
+          if (!installable) throw Error("No compatible offer");
+          const answer = await dialog.showMessageBox(mainWin, {
+            type: "question", buttons: ["Cancel", "Download and restart"], defaultId: 0, cancelId: 0,
+            message: "Install Budget3D Studio " + offer.version + "?",
+            detail: "Save your work first. Studio will restart after the download is verified.",
+          });
+          if (answer.response === 1) {
+            await stageUpdate(offer, distribution);
+            app.quit();
+          }
+        }
+        const license = await licenseStatus(directory, distribution.licenseKey, seconds());
+        return { version, license, update: { ...update, installable } };
+      } finally { busy = false; }
     });
   }
   if (standalone) ipcMain.handle("gpu:prefer-amd", (event, enabled) => {

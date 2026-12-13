@@ -29,6 +29,18 @@ if(("$target\$deepName").Length -le 260){throw 'Invalid long-path fixture'}
 Add-Content "$fixture\files.txt" $deepName -Encoding Unicode
 Add-Content "$fixture\files.txt" 'updated.txt' -Encoding Unicode
 Build-FixtureInstaller -ExtraFlags "/DSTUDIO_UPDATE=$overlay"
+$patchFixture="$fixture\patch"
+New-Item -ItemType Directory "$patchFixture\resources" | Out-Null
+Set-Content "$patchFixture\resources\app.asar" 'desktop'
+Build-FixtureInstaller -ExtraFlags "/DSTUDIO_UPDATE=$patchFixture"
+foreach ($expected in 0,24) {
+    $p=Start-Process "$fixture\Budget3D-Preview.exe" -WindowStyle Hidden -ArgumentList "/S /STUDIOASAR" -Wait -PassThru
+    if($p.ExitCode -ne $expected -or (Test-Path $key) -or (Get-Content "$fixture\desktop.next") -ne 'desktop'){
+        throw "Unexpected desktop patch result $($p.ExitCode)"
+    }
+}
+Write-Host 'Desktop extraction and overwrite refusal passed'
+Build-FixtureInstaller -ExtraFlags "/DSTUDIO_UPDATE=$overlay"
 $occupied="$fixture\Existing user folder"
 New-Item -ItemType Directory $occupied | Out-Null
 Set-Content "$occupied\user.txt" 'retain'

@@ -244,7 +244,7 @@ export default function SettingsModal({
                 </div>
                 <button className="btn-ghost" disabled={isGenerating || hasActiveTask}
                   onClick={() => setSetup(true)}>{setupLabel(lang)}</button>
-                {window.budget3d?.distribution && <DistributionStatus si={si} />}
+                {window.budget3d?.distribution && <DistributionStatus si={si} busy={isGenerating || hasActiveTask || loading} />}
                 <GpuCheck busy={isGenerating} />
                 <div className="prop-row">
                   <button className="btn-ghost" id="save-diagnostics" disabled={loading} onClick={saveDiagnostics}>

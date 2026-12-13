@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("budget3d", {
   distribution: process.argv.includes("--studio-storage")
-    ? () => ipcRenderer.invoke("studio:distribution") : null,
+    ? (action) => ipcRenderer.invoke("studio:distribution", action) : null,
   preferAMD: process.argv.includes("--studio-storage")
     ? (enabled) => ipcRenderer.invoke("gpu:prefer-amd", enabled) : null,
   chooseModels: process.argv.includes("--studio-storage")

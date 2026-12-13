@@ -114,6 +114,24 @@ Function ChooseLocation
 FunctionEnd
 
 Section
+  !ifdef STUDIO_UPDATE
+    !if /FileExists "${STUDIO_UPDATE}\resources\app.asar"
+      ${GetParameters} $0
+      StrCmp $0 "/S /STUDIOASAR" 0 normalInstall
+      IfSilent 0 normalInstall
+      IfFileExists "$EXEDIR\desktop.next" patchError
+      SetOutPath "$EXEDIR"
+      ClearErrors
+      File "/oname=desktop.next" "${STUDIO_UPDATE}\resources\app.asar"
+      IfErrors patchError
+      SetErrorLevel 0
+      Quit
+patchError:
+      SetErrorLevel 24
+      Quit
+normalInstall:
+    !endif
+  !endif
   AddSize ${PAYLOAD_KB}
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"

@@ -1,5 +1,5 @@
 # Package a Studio code update over the verified Phase 2 runtime archive.
-param([Parameter(Mandatory)][string]$Stage, [switch]$TestInstall)
+param([Parameter(Mandatory)][string]$Stage, [switch]$TestInstall, [string]$PublisherConfig)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Stage = (Resolve-Path $Stage).Path
@@ -7,6 +7,19 @@ $Zip = (Resolve-Path "$Root/frontend/node_modules/7zip-bin/win/x64/7za.exe").Pat
 $Compiler = "$env:LOCALAPPDATA\electron-builder\Cache\nsis\nsis-3.0.4.1\makensis.exe"
 $Digest = '73CAD29DDFBB9D63C4ADDA008E4D99B252B84940C4D082719DF32F35A81F34BC'
 if ((Get-FileHash "$Stage/Studio.7z").Hash -ne $Digest) { throw 'Expected the original Phase 2 runtime archive' }
+if ($PublisherConfig) {
+    $settings = Get-Content -Raw -LiteralPath $PublisherConfig | ConvertFrom-Json
+    if ($settings.requireLicense -isnot [bool]) { throw 'Expected a license policy' }
+    foreach ($key in $settings.licenseKey,$settings.updateKey) {
+        if ($key -cnotmatch '^-----BEGIN PUBLIC KEY-----\s+[A-Za-z0-9+/=]+\s+-----END PUBLIC KEY-----\s*$') {
+            throw 'Only public keys may be bundled'
+        }
+    }
+    $feed = [uri]$settings.feed
+    if ($settings.licenseKey -eq $settings.updateKey -or $feed.Scheme -ne 'https' -or
+        $feed.UserInfo -or $feed.Query -or $feed.Fragment -or !$feed.Host -or
+        $settings.thumbprint -notmatch '^[a-f0-9]{40}$') { throw 'Invalid publisher settings' }
+}
 $Build = "$Stage/update-$([guid]::NewGuid().ToString('N'))"
 $Patch = "$Build/payload"
 $Backend = "$Patch/resources/studio/backend"
@@ -20,6 +33,10 @@ try {
     npm.cmd run build
     if ($LASTEXITCODE) { throw 'UI build failed' }
     Copy-Item dist,electron,package.json $UI -Recurse
+    if ($PublisherConfig) {
+        $json = $settings | Select-Object licenseKey,updateKey,feed,thumbprint,requireLicense | ConvertTo-Json
+        [IO.File]::WriteAllText("$UI/electron/publisher.json", $json)
+    }
     node node_modules/@electron/asar/bin/asar.js pack $UI "$Patch/resources/app.asar"
     if ($LASTEXITCODE) { throw 'Archive build failed' }
 } finally { Pop-Location }

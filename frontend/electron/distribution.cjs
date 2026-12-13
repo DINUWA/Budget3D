@@ -37,15 +37,18 @@ function authenticate(raw, key, kind, now) {
   return record;
 }
 
-async function licenseStatus(directory, key, now) {
-  if (!key) return { state: "preview" };
+async function readLicense(filename, key, now) {
   let file;
   try {
-    file = await fs.open(path.join(directory, "license.json"), "r");
+    file = await fs.open(filename, "r");
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > limit) throw Error("Invalid license file");
     const buffer = Buffer.alloc(limit + 1);
     const { bytesRead } = await file.read(buffer);
-    const record = authenticate(buffer.subarray(0, bytesRead), key, "license", now);
-    return { state: record.expires <= now ? "expired" : "valid", expires: record.expires };
+    if (bytesRead !== stat.size) throw Error("Incomplete license");
+    const raw = buffer.subarray(0, bytesRead);
+    const record = authenticate(raw, key, "license", now);
+    return { raw, state: record.expires <= now ? "expired" : "valid", expires: record.expires };
   } catch (error) {
     return { state: error.code === "ENOENT" ? "missing" : "invalid" };
   } finally {
@@ -53,7 +56,26 @@ async function licenseStatus(directory, key, now) {
   }
 }
 
-async function updateStatus(config, current, now, request = fetch) {
+async function licenseStatus(directory, key, now) {
+  if (!key) return { state: "preview" };
+  const { raw, ...status } = await readLicense(path.join(directory, "license.json"), key, now);
+  return status;
+}
+
+async function activate(directory, file, key, now) {
+  if (!key) throw Error("License verification not configured");
+  const next = await readLicense(file, key, now);
+  if (next.state !== "valid") throw Error("Invalid or expired license");
+  const current = await licenseStatus(directory, key, now);
+  if (current.state === "valid" && current.expires > next.expires) throw Error("Shorter validity");
+  const target = path.join(directory, "license.json");
+  const temp = target + "." + require("node:crypto").randomUUID();
+  await fs.writeFile(temp, next.raw, { flag: "wx", mode: 0o600 });
+  try { await fs.rename(temp, target); }
+  finally { await fs.rm(temp, { force: true }); }
+}
+
+async function updateStatus(config, current, now, request = fetch, onOffer) {
   if (!config.feed || !config.updateKey) return { state: "disabled" };
   const chunks = [];
   try {
@@ -78,11 +100,12 @@ async function updateStatus(config, current, now, request = fetch) {
         typeof record.installerSHA256 !== "string" || !digest.test(record.installerSHA256) ||
         typeof record.archiveSHA256 !== "string" || !digest.test(record.archiveSHA256))
       return { state: "invalid" };
-    return newer(record.version, current)
-      ? { state: "available", version: record.version } : { state: "current" };
+    if (!newer(record.version, current)) return { state: "current" };
+    onOffer?.(record);
+    return { state: "available", version: record.version };
   } catch {
     return { state: "invalid" };
   }
 }
 
-module.exports = { licenseStatus, updateStatus };
+module.exports = { licenseStatus, activate, updateStatus };
