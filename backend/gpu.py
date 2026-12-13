@@ -9,7 +9,9 @@ model behaviour:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+from threading import Lock
 import sys
 import os
 import amd_setup
@@ -47,6 +49,7 @@ PRESETS = {
 PRESET_ORDER = ["low", "medium", "high"]
 
 
+@lru_cache(maxsize=1)
 def triton_available() -> bool:
     """torch.compile (--fast) needs Triton, which is not installable on Windows by default."""
     try:
@@ -91,15 +94,34 @@ def runtime_probe():
     return select_runtime()[0]
 
 
+_detection_lock = Lock()
+
+
+def _probe_safely():
+    try:
+        return runtime_probe()
+    except Exception:
+        return None
+
+
+def _detect():
+    # Health and GPU requests may arrive together on first launch. Serialize
+    # cache misses, but overlap Windows inventory with the PyTorch probe.
+    with _detection_lock:
+        if sys.platform == "win32" and not adapters.cache_info().currsize:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                inventory = pool.submit(adapters)
+                active = _probe_safely()
+                return inventory.result(), active
+        return adapters(), _probe_safely()
+
+
 def gpu_info() -> dict:
-    devices = [dict(row) for row in adapters()]
+    inventory, active = _detect()
+    devices = [dict(row) for row in inventory]
     info = dict(available=False, name=None, vram_gb=None, recommended_preset=None,
                 presets=PRESETS, order=PRESET_ORDER, triton=False, adapters=devices,
                 runtime=None, native_bf16=None, capability=None, cuda_version=None)
-    try:
-        active = runtime_probe()
-    except Exception:
-        active = None
     if active:
         info.update(active)
         info.update(available=True, runtime=active.get("runtime", "CUDA"),

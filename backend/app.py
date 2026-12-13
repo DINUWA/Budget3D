@@ -190,6 +190,15 @@ def stop_workers():
     EXPORTS.shutdown()
 
 
+@app.get("/api/ready")
+def ready():
+    """Let the desktop load while the UI requests full GPU diagnostics."""
+    from fastapi.responses import Response
+    return Response(status_code=204, headers={
+        "X-Budget3D-Instance": os.environ.get("BUDGET3D_INSTANCE", ""),
+    })
+
+
 @app.get("/api/health")
 def health():
     g = gpu_mod.gpu_info()

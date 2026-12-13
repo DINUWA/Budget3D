@@ -8,13 +8,32 @@ import sys
 import storage_paths as storage
 
 
-def low_encoder_memory(torch, native):
+def low_encoder_memory(torch, native, limit_mib=None):
     # Phase 4 FP32 DINO peaked at 3638 MiB. Leave headroom for the driver.
     try:
         free_bytes, _ = torch.cuda.mem_get_info()
     except (AttributeError, RuntimeError, OSError):
-        return False
+        # Respect an explicit test ceiling even if the driver cannot report free VRAM.
+        if not limit_mib:
+            return False
+        free_bytes = limit_mib * 2**20
+    if limit_mib:
+        free_bytes = min(free_bytes, limit_mib * 2**20)
     return free_bytes < (2560 if native else 4096) * 1024**2
+
+
+def configure_device(torch, hip_index, limit_mib):
+    if hip_index is not None:
+        if not torch.version.hip:
+            raise RuntimeError("The selected Radeon runtime did not load HIP.")
+        torch.cuda.set_device(hip_index)
+        os.environ["ATTN_BACKEND"] = "sdpa"
+    if limit_mib is not None:
+        if limit_mib <= 0:
+            raise ValueError("VRAM limit must be positive")
+        index = torch.cuda.current_device()
+        total = torch.cuda.get_device_properties(index).total_memory
+        torch.cuda.set_per_process_memory_fraction(min(1.0, limit_mib * 2**20 / total), index)
 
 
 def prepare_inputs(pre, path, native, torch, report, cpu_encoder=False):
@@ -68,14 +87,7 @@ def main():
     args = parser.parse_args()
     sys.path.insert(0, str(Path.cwd()))
     import torch
-    if args.hip_index is not None:
-        if not torch.version.hip:
-            raise RuntimeError("The selected Radeon runtime did not load HIP.")
-        torch.cuda.set_device(args.hip_index)
-        os.environ["ATTN_BACKEND"] = "sdpa"
-    if args.vram_limit_mib:
-        total = torch.cuda.get_device_properties(0).total_memory
-        torch.cuda.set_per_process_memory_fraction(min(1.0, args.vram_limit_mib * 2**20 / total))
+    configure_device(torch, args.hip_index, args.vram_limit_mib)
     peaks = []
 
     def report(stage):
@@ -100,7 +112,7 @@ def main():
     native = args.precision == "bf16"
     print("Preprocessing", args.precision)
     pre = ImagePreprocessor(base, "cpu", args.mode)
-    if not args.cpu_encoder and low_encoder_memory(torch, native):
+    if not args.cpu_encoder and low_encoder_memory(torch, native, args.vram_limit_mib):
         print("GPU headroom low, switching image encoders to CPU", flush=True)
         args.cpu_encoder = True
     prepared, cond = prepare_inputs(pre, args.image, native, torch, report, args.cpu_encoder)
@@ -112,17 +124,21 @@ def main():
     for layer in model.modules():
         if hasattr(layer, "bf16_blocks"):
             layer.bf16_blocks = native
+    del layer
     print("Sampling", flush=True)
     sampler = sample_turbo if args.turbo else sample
-    latent, _, layout = sampler(model, cond, budget=args.budget, seed=args.seed, device="cuda")
+    latent, camera, layout = sampler(model, cond, budget=args.budget, seed=args.seed, device="cuda")
     if not torch.isfinite(latent).all().item():
         raise ValueError("Non-finite latent in compatibility mode")
-    del model, cond
+    layout = str(layout)
+    del model, cond, camera
     report("Sampling")
     print("Decoding", layout)
     dec, gs, cfg = load.load_decoders(base, "cuda")
     load.decode_gaussians(latent, dec, gs, cfg).save_ply(args.out)
+    del latent, dec, gs, cfg
     prepared.save(str(Path(args.out).with_suffix("")) + "_input.png")
+    prepared.close()
     report("Decoding")
     print("Peak allocated MiB", max(peaks))
 

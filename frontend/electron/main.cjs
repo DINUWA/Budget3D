@@ -2,6 +2,8 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require("electron");
 const path = require("path");
 const { spawn } = require("child_process");
 const fs = require("fs");
+const { waitForBackend } = require("./readiness.cjs");
+const instance = require("node:crypto").randomUUID();
 
 // ─── Environment detection ────────────────────────────────────────────────────
 const isDev = !app.isPackaged;
@@ -46,17 +48,21 @@ function startBackend() {
   console.log("[main] Starting backend:", exePath);
   backendProc = spawn(exePath, portable ? [path.join(portableRoot, "backend", "app.py")] : [], {
     cwd: portable ? portableRoot : path.dirname(exePath),
-    env: portable ? { ...process.env, BUDGET3D_PORT: "8643", HF_HUB_CACHE: path.join(dataDir || portableRoot, "hub"),
+    env: portable ? { ...process.env, BUDGET3D_INSTANCE: instance, BUDGET3D_PORT: "8643", HF_HUB_CACHE: path.join(dataDir || portableRoot, "hub"),
       ...(preferAMD ? { BUDGET3D_PREFER_ROCM: "1" } : {}),
       ...(modelFolder ? { BUDGET3D_MODELS_DIR: modelFolder } : {}),
       ...(dataDir ? { BUDGET3D_DATA_DIR: dataDir } : {}), HF_HUB_OFFLINE: "1", PYTHONNOUSERSITE: "1", PYTHONPATH: "",
-      BUDGET3D_TRELLIS_ROOT: standalone ? portableRoot : path.resolve(process.resourcesPath, "..", "..") } : process.env,
+      BUDGET3D_TRELLIS_ROOT: standalone ? portableRoot : path.resolve(process.resourcesPath, "..", "..") } : { ...process.env, BUDGET3D_INSTANCE: instance },
     stdio: "pipe",
     windowsHide: true,
   });
 
   backendProc.stdout.on("data", (d) => process.stdout.write("[backend] " + d));
   backendProc.stderr.on("data", (d) => process.stderr.write("[backend] " + d));
+  backendProc.on("error", (err) => {
+    console.error("[main] Backend failed to start", err.message);
+    backendProc = null;
+  });
   backendProc.on("exit", (code) => {
     console.log("[main] backend exited with code", code);
     backendProc = null;
@@ -69,25 +75,6 @@ function stopBackend() {
     backendProc.kill("SIGTERM");
     backendProc = null;
   }
-}
-
-// ─── Wait for backend to become ready ────────────────────────────────────────
-const http = require("http");
-
-function waitForBackend(retries = 30, delayMs = 1000) {
-  return new Promise((resolve) => {
-    const attempt = (n) => {
-      http.get(`${API_URL}/api/health`, (res) => {
-        if (res.statusCode === 200) return resolve(true);
-        retry(n);
-      }).on("error", () => retry(n));
-    };
-    const retry = (n) => {
-      if (n <= 0) return resolve(false);
-      setTimeout(() => attempt(n - 1), delayMs);
-    };
-    attempt(retries);
-  });
 }
 
 // ─── Window ──────────────────────────────────────────────────────────────────
@@ -135,11 +122,12 @@ async function createWindow() {
     mainWin.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(splashHtml));
 
     console.log("[main] Waiting for backend to be ready…");
-    const ready = await waitForBackend(40, 500);
+    const ready = await waitForBackend(API_URL, backendProc, instance);
+    if (!mainWin || mainWin.isDestroyed()) return;
     if (!ready) {
       mainWin.loadURL(
         "data:text/html;charset=utf-8," +
-          encodeURIComponent(getErrorHtml("Backend failed to start. Please reinstall the app."))
+          encodeURIComponent(getErrorHtml("Backend did not start. Close other Studio instances and try again."))
       );
       return;
     }

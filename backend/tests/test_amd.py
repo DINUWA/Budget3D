@@ -29,7 +29,7 @@ class RadeonTests(unittest.TestCase):
         torch.cuda.device_count.return_value = 4
         results = [RuntimeError(), dict(vram_gb=6), dict(vram_gb=8), dict(vram_gb=16, device_index=3)]
         with patch.dict(sys.modules, torch=torch), patch.object(policy, "probe_device", side_effect=results):
-            self.assertEqual(policy.probe()["device_index"], 3)
+            self.assertEqual(policy.probe_devices()["device_index"], 3)
 
     def test_preference_fallback(self):
         self.addCleanup(policy.select_runtime.cache_clear)
@@ -37,7 +37,9 @@ class RadeonTests(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(policy, "probe", return_value=dict(runtime="CUDA")), \
                 patch.object(policy.subprocess, "run") as run:
             for output, expected in [("null", "CUDA"), ("bad", "CUDA"),
-                                     (json.dumps(dict(runtime="ROCm")), "ROCm")]:
+                                     ("[]", "CUDA"), ('{"runtime":"ROCm"}', "CUDA"),
+                                     (json.dumps(dict(runtime="ROCm", device_index=1, name="Radeon RX 9070",
+                                                      vram_gb=16, native_bf16=False)), "ROCm")]:
                 policy.select_runtime.cache_clear()
                 run.return_value.stdout = output
                 self.assertEqual(policy.select_runtime()[0]["runtime"], expected)

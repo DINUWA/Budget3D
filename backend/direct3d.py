@@ -13,6 +13,7 @@ from collections import deque
 from pathlib import Path
 
 import storage_paths as storage
+from worker_process import start_worker
 
 import trellis
 
@@ -153,7 +154,7 @@ def _run_helper(
         *args,
     ]
     result_data: dict = {}
-    proc = subprocess.Popen(
+    proc = start_worker(
         cmd,
         cwd=str(ROOT),
         env=_subprocess_env(),
@@ -167,6 +168,8 @@ def _run_helper(
     )
     job._proc = proc
     try:
+        if job._cancel.is_set():
+            raise RuntimeError("cancelled")
         for line in proc.stdout:
             log_handle.write(line)
             log_handle.flush()
@@ -334,7 +337,7 @@ def run(job) -> None:
             log_handle.write(f"RUN {' '.join(cmd)}\n")
             log_handle.flush()
 
-            proc = subprocess.Popen(
+            proc = start_worker(
                 cmd,
                 cwd=str(d3d_dir),
                 env=_subprocess_env(),
@@ -355,6 +358,8 @@ def run(job) -> None:
             tri_re = re.compile(r"Completed:\s+(\d+)\s+vertices,\s+(\d+)\s+triangles")
 
             try:
+                if job._cancel.is_set():
+                    return
                 for line in proc.stdout:
                     log_handle.write(line)
                     log_handle.flush()

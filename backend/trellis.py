@@ -7,6 +7,7 @@ from collections import deque
 from pathlib import Path
 
 import storage_paths as storage
+from worker_process import start_worker
 
 ROOT = Path(os.environ.get("BUDGET3D_TRELLIS_ROOT", Path(__file__).resolve().parents[1]))
 PYTHON = ROOT / ("mesh-python/python.exe" if (ROOT / "standalone.flag").exists() else "backend/.venv-trellis/Scripts/python.exe")
@@ -76,6 +77,8 @@ def run(job):
     tail = deque(maxlen=16)
     output = Path(job.params.get("_output_dir", storage.storage_path("outputs", ROOT / "outputs"))) / f"{job.job_id}.glb"
     log = output.with_suffix(".log")
+    partial = output.with_suffix(".glb.partial")
+    had_partial = partial.exists()
     try:
         while not job._cancel.is_set():
             if GPU_LOCK.acquire(timeout=.25):
@@ -105,9 +108,12 @@ def run(job):
         env = {**os.environ, "PYTHONNOUSERSITE": "1", "PYTHONPATH": "", "HF_HUB_OFFLINE": "1"}
         job.status = "preprocessing"
         with log.open("w", encoding="utf-8") as handle:
-            job._proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                                         creationflags=subprocess.CREATE_NO_WINDOW)
+            job._proc = start_worker(
+                cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if job._cancel.is_set():
+                return
             for line in job._proc.stdout:
                 handle.write(line)
                 handle.flush()
@@ -133,13 +139,24 @@ def run(job):
         job.error = str(exc)
         job.status = "error"
     finally:
-        if job._proc is not None and job._proc.poll() is None:
-            job._proc.kill()
-            job._proc.wait()
-        if job._cancel.is_set():
-            job.status, job.error = "error", "cancelled"
-        if acquired:
-            GPU_LOCK.release()
+        proc = job._proc
+        try:
+            if proc is not None:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+                proc.stdout.close()
+                if job.status != "done" and not had_partial:
+                    try:
+                        partial.unlink(missing_ok=True)
+                    except OSError as exc:
+                        print(f"Could not remove incomplete mesh: {exc}")
+        finally:
+            job._proc = None
+            if job._cancel.is_set():
+                job.status, job.error = "error", "cancelled"
+            if acquired:
+                GPU_LOCK.release()
 
 
 def start_job(job):

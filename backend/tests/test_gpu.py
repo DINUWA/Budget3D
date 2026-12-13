@@ -83,7 +83,9 @@ class GpuTests(unittest.TestCase):
                 patch.object(policy.subprocess, "run") as run:
             for runtime in ("CUDA", "ROCm"):
                 policy.select_runtime.cache_clear()
-                run.return_value = SimpleNamespace(stdout=json.dumps({"runtime": runtime}))
+                run.return_value = SimpleNamespace(stdout=json.dumps(dict(runtime=runtime, device_index=1,
+                                                                   name="Radeon RX 9070", vram_gb=16,
+                                                                   native_bf16=False)))
                 result, path = policy.select_runtime()
                 if runtime == "CUDA":
                     self.assertIsNone(result)

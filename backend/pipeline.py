@@ -17,12 +17,13 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
-import time
+import tempfile
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import storage_paths as storage
+from worker_process import start_worker
 
 REPO_DIR = Path(__file__).resolve().parent.parent / "third_party" / "Budget3D"
 WEIGHTS_DIR = storage.IDOL
@@ -46,6 +47,7 @@ class Job:
     error: str | None = None
     output_path: Path | None = None
     _proc: subprocess.Popen | None = field(default=None, repr=False)
+    _publish: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def snapshot(self) -> dict:
@@ -69,14 +71,37 @@ def _set_stage(job: Job, stage: str, base: float):
 
 def _attempt(job, cmd):
     _set_stage(job, "preprocessing", 0.03)
-    job._proc = subprocess.Popen(
+    proc = start_worker(
         cmd, cwd=REPO_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace")
+        text=True, encoding="utf-8", errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    job._proc = proc
+    try:
+        # A cancellation during Popen must not wait for the first output line.
+        if job._cancel.is_set():
+            raise RuntimeError("Cancelled")
+        oom = _read_progress(job, cmd, proc.stdout)
+        return proc.wait(), oom
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        raise
+    finally:
+        job._proc = None
+        if hasattr(proc.stdout, "close"):
+            proc.stdout.close()
 
+
+def _read_progress(job, cmd, lines):
     step_re = re.compile(r"step\s+(\d+)\s*/\s*(\d+)", re.I)
     stage = "preprocessing"
     oom = False
-    for line in job._proc.stdout:
+    for line in lines:
+        peak = re.search(r": peak ([0-9]+(?:[.][0-9]+)?) MiB allocated, ([0-9]+(?:[.][0-9]+)?) MiB reserved", line)
+        if peak:
+            for key, value in zip(("peak_allocated_mib", "peak_reserved_mib"), peak.groups()):
+                job.params[key] = max(job.params.get(key, 0), float(value))
         if line.startswith("GPU headroom low, switching image encoders to CPU"):
             job.params["cpu_encoder"] = True
             if "--cpu-encoder" not in cmd:
@@ -84,7 +109,6 @@ def _attempt(job, cmd):
         if re.search(r"(?:CUDA|HIP) out of memory|torch(?:[.]cuda)?[.]OutOfMemoryError", line, re.I):
             oom = True
         if job._cancel.is_set():
-            job._proc.kill()
             raise RuntimeError("Cancelled")
         line = line.strip()
         print(f"[budget3d {job.job_id}] {line}")
@@ -101,15 +125,18 @@ def _attempt(job, cmd):
         if "render" in line.lower() or "orbit" in line.lower():
             _set_stage(job, "decoding", 0.92)
 
-    code = job._proc.wait()
-    return code, oom
+    return oom
 
 
-def run_with_recovery(job, cmd):
+def run_with_recovery(job, cmd, *, staged=None):
     """Retry only GPU exhaustion, in a fresh process under the same GPU lock."""
     for attempt in range(2):
         if job._cancel.is_set():
             raise RuntimeError("Cancelled")
+        if attempt and staged is not None:
+            # Only clear the failed attempt inside this job's private workspace.
+            staged.unlink(missing_ok=True)
+            staged.with_name(staged.stem + "_input.png").unlink(missing_ok=True)
         code, oom = _attempt(job, cmd)
         if job._cancel.is_set():
             raise RuntimeError("Cancelled")
@@ -190,26 +217,30 @@ def _run(job: Job):
             cmd += ["--precision", params["precision"]]
         if params.get("cpu_encoder"):
             cmd.append("--cpu-encoder")
-        run_with_recovery(job, cmd)
-
-        if not out_path.exists():
-            raise RuntimeError("sample.py finished but no .ply was produced")
-
-        # ── Orientation fix ─────────────────────────────────────────────────
-        # Budget3D writes splats in a Y-down frame (head at –Y, feet at +Y).
-        # Rotate 180 ° about Z so the character stands upright in the Y-up
-        # coordinate system used by three.js, glTF, Blender and OBJ/GLB.
-        try:
+        # Restart recovery scans top-level PLY files. Keep partial writes private.
+        with tempfile.TemporaryDirectory(prefix=".idol-", dir=out_path.parent) as temp:
+            staged = Path(temp) / out_path.name
+            cmd[cmd.index("--out") + 1] = str(staged)
+            run_with_recovery(job, cmd, staged=staged)
+            if job._cancel.is_set():
+                raise RuntimeError("Cancelled")
+            if not staged.is_file() or not staged.stat().st_size:
+                raise RuntimeError("sample.py finished but no .ply was produced")
             import ply_transform
-            ply_transform.make_y_up(out_path)
-            print(f"[budget3d {job.job_id}] orientation fixed (Y-up)")
-        except Exception as exc:  # noqa: BLE001
-            # Non-fatal: viewer will show it upside-down but the file is usable.
-            print(f"[budget3d {job.job_id}] WARNING: orientation fix failed: {exc}")
+            ply_transform.make_y_up(staged)
+            with job._publish:
+                if job._cancel.is_set():
+                    raise RuntimeError("Cancelled")
+                staged.replace(out_path)
+                job.output_path = out_path
+                prepared = staged.with_name(staged.stem + "_input.png")
+                if prepared.is_file():
+                    try:
+                        prepared.replace(out_path.with_name(prepared.name))
+                    except OSError as exc:
+                        print(f"[budget3d {job.job_id}] Input preview unavailable: {exc}")
+                _set_stage(job, "done", 1.0)
 
-        _set_stage(job, "done", 1.0)
-        job.status = "done"
-        job.output_path = out_path
         try:
             import json
             meta = {
@@ -220,10 +251,6 @@ def _run(job: Job):
         except Exception as exc:  # noqa: BLE001
             print(f"[budget3d {job.job_id}] WARNING: metadata write failed: {exc}")
     except Exception as exc:  # noqa: BLE001
-        # Stop a sampler left running after a logging or pipeline failure.
-        if job._proc is not None and job._proc.poll() is None:
-            job._proc.kill()
-            job._proc.wait()
         if job._cancel.is_set():
             job.status = "error"
             job.error = "cancelled"
@@ -240,6 +267,10 @@ def start_job(job: Job):
 
 
 def cancel_job(job: Job):
-    job._cancel.set()
-    if job._proc and job._proc.poll() is None:
-        job._proc.kill()
+    with job._publish:
+        if job.status in ("done", "error", "cancelled"):
+            return
+        job._cancel.set()
+        proc = job._proc
+    if proc is not None and proc.poll() is None:
+        proc.kill()

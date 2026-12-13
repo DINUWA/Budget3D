@@ -1,6 +1,7 @@
 """Engine selection for the bundled CUDA builds and optional Idol runtimes."""
 from functools import lru_cache
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +12,17 @@ CUDA_LOW_MIN_GIB = 3.5
 
 
 def probe():
+    """Do not keep a CUDA context and PyTorch resident in the API process."""
+    if sys.platform != "win32" or getattr(sys, "frozen", False):
+        return probe_devices()
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--builtin"],
+        capture_output=True, timeout=180, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return json.loads(proc.stdout)
+
+
+def probe_devices():
     import torch
 
     if not torch.cuda.is_available():
@@ -26,7 +38,13 @@ def probe():
                 candidates.append(result)
         except Exception:
             continue
-    return max(candidates, key=lambda row: row["vram_gb"], default=None)
+    # A shared-memory iGPU may report more memory than the discrete card.
+    def rank(row):
+        name = row.get("name", "").lower()
+        discrete = any(tag in name for tag in ("radeon rx ", "radeon pro ", "radeon ai pro "))
+        return discrete, row["vram_gb"]
+
+    return max(candidates, key=rank, default=None)
 
 
 def probe_device(torch, index):
@@ -59,6 +77,19 @@ def probe_device(torch, index):
                 runtime=kind, native_bf16=bf16)
 
 
+def _valid_external(result, kind):
+    if not isinstance(result, dict):
+        return False
+    memory = result.get("vram_gb")
+    index = result.get("device_index")
+    return (result.get("runtime") == ("ROCm" if kind == "ROCM" else "CUDA")
+            and isinstance(result.get("name"), str) and bool(result["name"].strip())
+            and type(memory) in (float, int) and 0 < memory < math.inf
+            and memory >= (7.5 if kind == "ROCM" else CUDA_LOW_MIN_GIB)
+            and type(index) is int and index >= 0
+            and isinstance(result.get("native_bf16"), bool))
+
+
 @lru_cache(maxsize=1)
 def select_runtime():
     from amd_setup import managed_python
@@ -83,7 +114,7 @@ def select_runtime():
                                   capture_output=True, timeout=180, check=True,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             result = json.loads(proc.stdout)
-            if result and result["runtime"].upper() == kind:
+            if _valid_external(result, kind):
                 return dict(result, external=True), path
         except (ValueError, KeyError, OSError, subprocess.SubprocessError):
             continue
@@ -92,7 +123,7 @@ def select_runtime():
 
 def engine_plans(info):
     active = info["available"]
-    native = bool(info.get("native_bf16", True))
+    native = info.get("runtime") != "ROCm" and bool(info.get("native_bf16", True))
     memory = info.get("vram_gb") or 0
     external = info.get("external", False)
     kind = info.get("runtime", "CUDA")
@@ -122,6 +153,9 @@ def engine_plans(info):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--builtin"]:
+        print(json.dumps(probe_devices()))
+        sys.exit(0)
     # External interpreters must include the main sampler dependencies.
     import diffusers, safetensors, tensordict, transformers, torchvision, plyfile
     import torch
@@ -129,4 +163,4 @@ if __name__ == "__main__":
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "third_party/Budget3D"))
         from budget3d.sampling import sampler, turbo
         from budget3d.models import load
-    print(json.dumps(probe()))
+    print(json.dumps(probe_devices()))
