@@ -150,23 +150,26 @@ function getSplashHtml() {
   } catch {
     // Fallback to text symbol if icon cannot be read
   }
-  return `<!DOCTYPE html><html>
-<head><meta charset="utf-8"><style>
-  body{margin:0;background:#0e1014;display:flex;flex-direction:column;
-       align-items:center;justify-content:center;height:100vh;
-       font-family:system-ui,sans-serif;color:#e2e8f0;}
-  h1{font-size:1.8rem;margin:0 0 .5rem;display:flex;flex-direction:column;align-items:center;}
-  p{color:#94a3b8;font-size:.95rem;}
-  .spinner{width:36px;height:36px;border:4px solid #334155;
-           border-top-color:#a855f7;border-radius:50%;
-           animation:spin .8s linear infinite;margin-top:1.5rem;}
-  @keyframes spin{to{transform:rotate(360deg)}}
+  return `<!DOCTYPE html><html lang="en">
+<head><meta charset="utf-8"><title>Budget3D Studio</title><style>
+  body{margin:0;background:radial-gradient(ellipse at 50% 30%,#221938,transparent 58%),#0a0b11;
+       display:grid;place-items:center;height:100vh;text-align:center;
+       font:15px "Segoe UI",sans-serif;color:#f5f4ff}
+  h1{font-size:30px;letter-spacing:-1px;margin:0;display:grid;justify-items:center}
+  p{color:#c3bdd5;margin:20px auto 10px}
+  small{color:#a7a4b9}
+  .track{height:3px;width:240px;background:#302940;overflow:hidden;border-radius:4px;margin:28px auto 0}
+  .track:before{content:"";display:block;width:55%;height:100%;
+    background:linear-gradient(90deg,#ff80c8,#aa86ff,#6be4fd);animation:load 1.6s ease-in-out infinite alternate}
+  @keyframes load{to{transform:translateX(82%)}}
+  @media(prefers-reduced-motion:reduce){.track:before{animation:none;width:100%}}
 </style></head>
-<body>
+<body><main>
   <h1>${logoHtml}Budget3D Studio</h1>
-  <p>AI engine starting…</p>
-  <div class="spinner"></div>
-</body></html>`;
+  <div class="track"></div>
+  <p role="status">Starting the local AI engine…</p>
+  <small>Choose which models to download in Model Management.</small>
+</main></body></html>`;
 }
 
 function getErrorHtml(msg) {

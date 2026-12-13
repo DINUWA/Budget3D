@@ -35,12 +35,23 @@ notLocked:
 !macroend
 
 Name "Budget3D Studio Preview"
+BrandingText "Budget3D Studio  /  Windows Preview"
+VIProductVersion "0.1.0.0"
+VIAddVersionKey "ProductName" "Budget3D Studio Preview"
+VIAddVersionKey "FileDescription" "Budget3D Studio Setup"
+VIAddVersionKey "FileVersion" "0.1.0.0"
+VIAddVersionKey "ProductVersion" "0.1.0 Preview"
+VIAddVersionKey "LegalCopyright" "Budget3D Studio contributors"
+!define MUI_UNICON "..\docs\assets\icon.ico"
+!define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_HEADERIMAGE_BITMAP "..\docs\assets\installerHeader.bmp"
 OutFile "${STAGE}\Budget3D-Preview.exe"
 InstallDir "$LOCALAPPDATA\Programs\Budget3D Studio Preview"
 !define MUI_ICON "..\docs\assets\icon.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "..\docs\assets\installerSidebar.bmp"
 !define MUI_WELCOMEPAGE_TITLE "Install or repair Budget3D Studio"
-!define MUI_WELCOMEPAGE_TEXT "Close Budget3D Studio before continuing. Keep Studio.7z beside this installer. Setup verifies and installs the application and AI runtimes. Existing model downloads and outputs are preserved.$\r$\n$\r$\nAfter installation, choose models in Settings > Model Management."
+!define MUI_WELCOMEPAGE_TEXT "Close Budget3D Studio before continuing. Keep Studio.7z beside this installer. Setup verifies and installs the application and AI runtimes. Existing model downloads and outputs are preserved.$\r$\n$\r$\nOn first launch, select a language and review GPU support. Download weights only when you choose a model."
 !ifdef TEST_WIZARD
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW ContinueTest
 !endif
@@ -51,7 +62,12 @@ InstallDir "$LOCALAPPDATA\Programs\Budget3D Studio Preview"
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW SelectTestFolder
 !endif
 !insertmacro MUI_PAGE_DIRECTORY
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "Studio setup complete"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "The application and local runtimes are installed."
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TITLE "Budget3D Studio is installed"
+!define MUI_FINISHPAGE_TEXT "Open Studio to check your GPU and choose a workflow.$\r$\n$\r$\nManage optional downloads in Settings > Model Management. You can choose a model folder there before downloading.$\r$\n$\r$\nKeep both setup files together for repairs."
+!define MUI_FINISHPAGE_RUN_TEXT "Open Budget3D Studio"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Budget3D Studio.exe"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !ifdef TEST_WIZARD
@@ -145,7 +161,10 @@ available:
   System::Int64Op $3 < ${PAYLOAD_KB}
   Pop $4
   StrCmp $4 0 verify
-  !insertmacro SetupFailure 11 "Insufficient disk space. Choose a drive with more free space."
+  IntOp $4 $3 / 1024
+  IntOp $5 ${PAYLOAD_KB} + 1023
+  IntOp $5 $5 / 1024
+  !insertmacro SetupFailure 11 "Not enough space. Allow $5 MiB for Studio. This drive has $4 MiB free. Choose another drive."
 spaceError:
   !insertmacro SetupFailure 12 "Unable to check free disk space. Choose another installation folder."
 occupied:
@@ -153,7 +172,7 @@ occupied:
 repair:
   !insertmacro CheckStudioClosed
 verify:
-  DetailPrint "Checking Studio.7z..."
+  DetailPrint "1 of 4  /  Verifying Studio.7z before installation..."
   System::Call 'Kernel32::SetEnvironmentVariable(t "STUDIO_PAYLOAD", t "$EXEDIR\Studio.7z")'
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::OpenRead($$env:STUDIO_PAYLOAD))).Replace($\'-$\',$\'$\') -ne $\'${DIGEST}$\') { exit 1 }"'
   Pop $0
@@ -170,12 +189,15 @@ extract:
 writeError:
   !insertmacro SetupFailure 15 "Cannot write to the installation folder. Choose a writable location or check permissions."
 unpack:
-  DetailPrint "Installing Budget3D Studio, Python and AI runtimes..."
+  DetailPrint "2 of 4  /  Extracting Studio, Python and AI runtimes. This may take several minutes."
+  SetDetailsPrint listonly
   nsExec::ExecToLog '"$PLUGINSDIR\7za.exe" x "$EXEDIR\Studio.7z" "-o$INSTDIR" -y'
   Pop $0
+  SetDetailsPrint both
   StrCmp $0 0 shortcuts
   !insertmacro SetupFailure 17 "Extraction failed. Close the app, check free space and rerun setup to repair."
 shortcuts:
+  DetailPrint "3 of 4  /  Installing the desktop application and uninstaller..."
   !ifdef STUDIO_UPDATE
   SetOutPath "$INSTDIR"
   ClearErrors
@@ -189,6 +211,7 @@ overlayReady:
   IfErrors 0 uninstallerReady
   !insertmacro SetupFailure 19 "Unable to write the uninstaller. Check available space and write permissions, then rerun Setup."
 uninstallerReady:
+  DetailPrint "4 of 4  /  Checking hardware and registering Studio..."
   !ifdef STUDIO_UPDATE
   SetOutPath "$INSTDIR\resources\studio"
   DetailPrint "Checking Radeon compatibility..."
@@ -213,6 +236,8 @@ amd_end:
   ClearErrors
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Budget3D Studio Preview"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.1.0 Preview"
+  WriteRegDWORD HKCU "${KEY}" "EstimatedSize" ${PAYLOAD_KB}
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\Budget3D Studio.exe"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${KEY}" "ModifyPath" '"$EXEPATH"'

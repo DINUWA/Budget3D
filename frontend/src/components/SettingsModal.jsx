@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { pauseModelInstall, cancelModelInstall, installModel, listModels, uninstallModel } from "../api.js";
 import { SUPPORTED_LANGUAGES, useLanguage } from "../i18n.jsx";
-import FirstRun, { needsSetup, setupLabel } from "./FirstRun.jsx";
-import GpuCheck from "./GpuCheck.jsx";
+import FirstRun, { needsSetup, resetSetup, setupLabel } from "./FirstRun.jsx";
+import GpuCheck, { saveReport } from "./GpuCheck.jsx";
 import { RefreshIcon } from "./Icons.jsx";
 
 function formatBytes(bytes) {
@@ -22,6 +22,10 @@ export default function SettingsModal({
   onSetup,
 }) {
   const { lang, setLang, t } = useLanguage();
+  const si = lang === "si";
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState(false);
   const [tab, setTab] = useState("general"); // general | models
   const [setup, setSetup] = useState(needsSetup);
   const [suggested, setSuggested] = useState(null);
@@ -45,6 +49,8 @@ export default function SettingsModal({
   }, []);
 
   useEffect(() => {
+    setConfirmReset(false);
+    setResetError(false);
     if (!open && !setup) return;
     setActionError("");
     setConfirmUninstallId(null);
@@ -89,6 +95,41 @@ export default function SettingsModal({
       }} />;
   }
   if (!open) return null;
+
+  async function resetPreferences() {
+    setResetting(true);
+    try {
+      if (window.budget3d?.preferAMD) {
+        await window.budget3d.preferAMD(false);
+        setPendingAMD(false);
+      }
+      resetSetup();
+      setLang("en");
+      setSuggested(null);
+      setSetup(true);
+    } catch {
+      setResetError(true);
+    } finally {
+      setResetting(false);
+    }
+  }
+
+  function saveDiagnostics() {
+    // Only include hardware and model status. Paths and free-form errors stay local.
+    saveReport({
+      schema: 1,
+      captured: new Date().toISOString(),
+      backendOnline: backend?.ok ?? null,
+      gpu: gpu && {
+        available: gpu.available, runtime: gpu.runtime, name: gpu.name, vramGiB: gpu.vram_gb,
+        cuda: gpu.cuda_version, hip: gpu.hip_version,
+        adapters: gpu.adapters?.map(({ name, driver }) => ({ name, driver })),
+      },
+      models: models.map(({ id, installed, task, free_bytes }) => ({
+        id, installed, status: task?.status, freeBytes: free_bytes,
+      })),
+    }, "Budget3D-diagnostics.json");
+  }
 
   async function changeFolder(reset) {
     try {
@@ -203,6 +244,30 @@ export default function SettingsModal({
                 <button className="btn-ghost" disabled={isGenerating || hasActiveTask}
                   onClick={() => setSetup(true)}>{setupLabel(lang)}</button>
                 <GpuCheck busy={isGenerating} />
+                <div className="prop-row">
+                  <button className="btn-ghost" id="save-diagnostics" disabled={loading} onClick={saveDiagnostics}>
+                    {si ? "පද්ධති වාර්තාව සුරකින්න" : "Save diagnostics"}
+                  </button>
+                  <button className="btn-ghost" id="reset-preferences" disabled={loading || isGenerating || hasActiveTask || resetting}
+                    aria-expanded={confirmReset} onClick={() => { setResetError(false); setConfirmReset(!confirmReset); }}>
+                    {si ? "සැකසුම් යළි සකසන්න" : "Reset preferences"}
+                  </button>
+                </div>
+                {confirmReset && (
+                  <div>
+                    <p>{si ? "භාෂාව ඉංග්‍රීසියට මාරු කර මුල් සැකසුම නැවත විවෘත කරයි. මොඩල්, ඒවායේ ෆෝල්ඩරය සහ නිර්මාණ එලෙසම පවතී."
+                      : "Switch to English and reopen setup. Models, the chosen model folder and outputs will stay in place."}</p>
+                    {window.budget3d?.preferAMD && <p>{si ? "යෙදුම නැවත විවෘත කළ විට GPU එක ස්වයංක්‍රීයව තෝරයි."
+                      : "GPU selection returns to automatic after restart."}</p>}
+                    {resetError && <p role="alert">{si ? "සැකසුම් යළි සැකසීමට නොහැකි විය." : "Could not reset preferences."}</p>}
+                    <div className="prop-row">
+                      <button className="btn-ghost" id="cancel-reset" disabled={resetting}
+                        onClick={() => setConfirmReset(false)}>{si ? "අවලංගු කරන්න" : "Cancel"}</button>
+                      <button className="btn-cosmic compact" id="confirm-reset" disabled={loading || isGenerating || hasActiveTask || resetting}
+                        onClick={resetPreferences}>{si ? "යළි සකසන්න" : "Reset and reopen"}</button>
+                    </div>
+                  </div>
+                )}
                 {gpu?.adapters?.map((adapter, index) => (
                   <div className="prop-row" key={index}>
                     <span className="prop-key">GPU {index + 1}</span>
@@ -371,14 +436,14 @@ export default function SettingsModal({
                           ) : (
                             <>
                               {m.task?.status === "paused" ? (
-                                <button className="btn-cosmic compact" disabled={hasActiveTask || isGenerating} onClick={() => handleInstall(m.id, m.task.repair)}>Resume</button>
+                                <button className="btn-cosmic compact" disabled={hasActiveTask || isGenerating || !!pendingFolder} onClick={() => handleInstall(m.id, m.task.repair)}>Resume</button>
                               ) : m.installed ? (
-                                <button className="btn-ghost" disabled={hasActiveTask || isGenerating} onClick={() => handleInstall(m.id, true)}>Verify &amp; repair</button>
+                                <button className="btn-ghost" disabled={hasActiveTask || isGenerating || !!pendingFolder} onClick={() => handleInstall(m.id, true)}>Verify &amp; repair</button>
                               ) : (
                                 <button
                                   type="button"
                                   className="btn-cosmic compact"
-                                  disabled={hasActiveTask || isGenerating}
+                                  disabled={hasActiveTask || isGenerating || !!pendingFolder}
                                   onClick={() => handleInstall(m.id, m.partially_installed)}
                                 >
                                   {m.partially_installed ? "Complete Install" : "Download & Install"}
@@ -391,7 +456,7 @@ export default function SettingsModal({
                                     <button
                                       type="button"
                                       className="btn-danger-ghost"
-                                      disabled={isGenerating || hasActiveTask || m.required_by?.length > 0}
+                                      disabled={isGenerating || hasActiveTask || !!pendingFolder || m.required_by?.length > 0}
                                       onClick={() => handleUninstall(m.id)}
                                     >
                                       Confirm Uninstall
@@ -408,7 +473,7 @@ export default function SettingsModal({
                                   <button
                                     type="button"
                                     className="btn-danger-ghost"
-                                    disabled={isGenerating || hasActiveTask || m.required_by?.length > 0}
+                                    disabled={isGenerating || hasActiveTask || !!pendingFolder || m.required_by?.length > 0}
                                     onClick={() => setConfirmUninstallId(m.id)}
                                   >
                                     Uninstall

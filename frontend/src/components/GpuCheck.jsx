@@ -9,12 +9,12 @@ const messages = {
   idol_disabled: "This GPU does not meet the Idol memory requirement.",
 };
 
-function saveReport(report) {
+export function saveReport(report, filename) {
   const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = "Budget3D-GPU-" + report.target + ".json";
+  link.download = filename || "Budget3D-GPU-" + report.target + ".json";
   document.body.appendChild(link);
   link.click();
   link.remove();

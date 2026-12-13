@@ -96,6 +96,8 @@ foreach($step in 'install','repair'){
         throw "Wizard $step failed $($p.ExitCode)"
     }
     if(@(Get-Content "$fixture\directory-page.txt").Count -ne 1){throw 'Directory page should only appear on first install'}
+    if((Get-ItemPropertyValue $key DisplayVersion) -ne '0.1.0 Preview' -or
+       (Get-ItemPropertyValue $key EstimatedSize) -ne $sizeKB){throw 'Wrong Apps metadata'}
     if((Get-Content "$wizard\hello.txt") -ne 'fixture'){throw 'Wizard failed to restore file'}
     Set-Content "$wizard\hello.txt" 'damaged'
     Write-Host "Wizard $step passed"

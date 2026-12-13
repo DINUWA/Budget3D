@@ -5,6 +5,10 @@ import "./first-run.css";
 
 const key = "budget3d_setup_v1";
 
+export function resetSetup() {
+  localStorage.removeItem(key);
+}
+
 export function needsSetup() {
   if (!window.budget3d?.platform) return false;
   try { return localStorage.getItem(key) !== "done"; }
