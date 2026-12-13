@@ -216,12 +216,7 @@ def health():
 
 @app.get("/api/gpu")
 def gpu():
-    g = gpu_mod.gpu_info()
-    if not g["available"]:
-        return JSONResponse(status_code=503, content={
-            "error": "NVIDIA GPU (CUDA) not detected. "
-                     "Budget3D needs an NVIDIA GPU with the latest driver installed."})
-    return g
+    return gpu_mod.gpu_info()
 
 
 @app.post("/api/generate")

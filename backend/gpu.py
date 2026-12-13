@@ -9,7 +9,8 @@ model behaviour:
 
 from __future__ import annotations
 
-import shutil
+from functools import lru_cache
+import sys
 import subprocess
 import json
 
@@ -52,42 +53,68 @@ def triton_available() -> bool:
         return False
 
 
+def vendor(name):
+    label = name.upper()
+    if "NVIDIA" in label or "GEFORCE" in label:
+        return "NVIDIA"
+    if "AMD" in label or "RADEON" in label:
+        return "AMD"
+    if "INTEL" in label:
+        return "Intel"
+    return "Other"
+
+
+@lru_cache(maxsize=1)
+def adapters():
+    '''Inventory once per launch. Win32_VideoController.AdapterRAM can overflow.'''
+    rows = []
+    if sys.platform == "win32":
+        try:
+            result = subprocess.run([
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                "Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | ConvertTo-Json -Compress"
+            ], capture_output=True, timeout=5, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            devices = json.loads(result.stdout.decode("utf-8-sig"))
+            for entry in devices if isinstance(devices, list) else [devices]:
+                name = entry["Name"]
+                rows.append(dict(name=name, vendor=vendor(name), driver=entry.get("DriverVersion")))
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            pass
+    return rows
+
+
+@lru_cache(maxsize=1)
+def runtime_probe():
+    '''Only enable generation after the default CUDA device runs a kernel.'''
+    import torch
+    if not torch.version.cuda or not torch.cuda.is_available():
+        return None
+    props = torch.cuda.get_device_properties(0)
+    if (torch.ones(1, device="cuda:0") + 1).item() != 2:
+        return None
+    return dict(name=props.name, vram_gb=round(props.total_memory / 1024**3, 1),
+                capability=f"{props.major}.{props.minor}", cuda_version=torch.version.cuda,
+                native_bf16=props.major >= 8)
+
+
 def gpu_info() -> dict:
-    """Detect NVIDIA GPU and VRAM. Never raises; returns disabled state on failure."""
-    info = {"available": False, "name": None, "vram_gb": None,
-            "recommended_preset": None, "presets": PRESETS, "order": PRESET_ORDER,
-            "triton": triton_available()}
-
-    torch = None
+    devices = [dict(row) for row in adapters()]
+    info = dict(available=False, name=None, vram_gb=None, recommended_preset=None,
+                presets=PRESETS, order=PRESET_ORDER, triton=False, adapters=devices,
+                runtime=None, native_bf16=None, capability=None, cuda_version=None)
     try:
-        import torch  # type: ignore
-        torch = torch
-        if torch.cuda.is_available():
-            props = torch.cuda.get_device_properties(0)
-            info["available"] = True
-            info["name"] = props.name
-            info["vram_gb"] = round(props.total_memory / 1024 ** 3, 1)
+        active = runtime_probe()
     except Exception:
-        pass
-
-    if not info["available"]:
-        # Fall back to nvidia-smi so we can still advise before torch is installed.
-        smi = shutil.which("nvidia-smi")
-        if smi:
-            try:
-                out = subprocess.run(
-                    [smi, "--query-gpu=name,memory.total",
-                     "--format=csv,noheader,nounits"],
-                    capture_output=True, text=True, timeout=10)
-                name, mem = out.stdout.strip().splitlines()[0].split(", ")
-                info["available"] = True
-                info["name"] = name
-                info["vram_gb"] = round(int(mem) / 1024, 1)
-            except Exception:
-                pass
-
-    if info["available"] and info["vram_gb"] is not None:
-        info["recommended_preset"] = recommend_preset(info["vram_gb"])
+        active = None
+    if active:
+        info.update(active, available=True, runtime="CUDA", triton=triton_available())
+        if active["native_bf16"]:
+            info["recommended_preset"] = recommend_preset(active["vram_gb"])
+        if not any(d["name"] == active["name"] for d in devices):
+            devices.append(dict(name=active["name"], vendor="NVIDIA", driver=None))
+    else:
+        info["name"] = devices[0]["name"] if devices else None
     return info
 
 

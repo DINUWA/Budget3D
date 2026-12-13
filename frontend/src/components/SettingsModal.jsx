@@ -179,15 +179,28 @@ export default function SettingsModal({
                   </span>
                 </div>
                 <div className="prop-row">
-                  <span className="prop-key">CUDA GPU</span>
+                  <span className="prop-key">AI runtime</span>
                   <span className="prop-val">
-                    {gpu
-                      ? `${gpu.name} (${gpu.vram_gb} GB VRAM)`
-                      : backend?.cuda_available
-                        ? "Available"
-                        : "Not detected"}
+                    {gpu?.available ? `CUDA ${gpu.cuda_version || ""} · ${gpu.name} · ${gpu.vram_gb} GiB`
+                      : gpu ? "CUDA unavailable" : "Checking…"}
                   </span>
                 </div>
+                {gpu?.adapters?.map((adapter, index) => (
+                  <div className="prop-row" key={index}>
+                    <span className="prop-key">GPU {index + 1}</span>
+                    <span className="prop-val">
+                      {adapter.name}{adapter.driver && ` · Driver ${adapter.driver}`}
+                    </span>
+                  </div>
+                ))}
+                {gpu?.available && (
+                  <div className="prop-row">
+                    <span className="prop-key">Compute capability {gpu.capability}</span>
+                    <span className="prop-val">
+                      {gpu.native_bf16 ? "Native BF16" : "No native BF16 · model compatibility unverified"}
+                    </span>
+                  </div>
+                )}
                 <div className="prop-row">
                   <span className="prop-key">Budget3D Idol / Turbo</span>
                   <span className="prop-val">
