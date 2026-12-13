@@ -12,6 +12,9 @@ app.whenReady().then(async () => {
   let mesh = false;
   const mutations = [];
   const preferences = [];
+  ipcMain.handle("studio:distribution", () => ({
+    version: "0.1.0", license: { state: "preview" }, update: { state: "available", version: "0.2.0" },
+  }));
   ipcMain.handle("gpu:prefer-amd", (_, value) => {
     preferences.push(value);
     return value;
@@ -102,6 +105,7 @@ app.whenReady().then(async () => {
   await wait("document.querySelector('.model-card-title')?.innerText.includes('TRELLIS.2')");
   await click(".settings-cat-btn");
   await wait("!!document.querySelector('#save-diagnostics:enabled')");
+  await wait("document.querySelector('#distribution-status')?.innerText.includes('0.2.0')");
   const saved = path.join(app.getPath("userData"), "diagnostics.json");
   const download = new Promise(resolve => {
     page.session.once("will-download", (_, item) => {

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { pauseModelInstall, cancelModelInstall, installModel, listModels, uninstallModel } from "../api.js";
 import { SUPPORTED_LANGUAGES, useLanguage } from "../i18n.jsx";
+import DistributionStatus from "./DistributionStatus.jsx";
 import FirstRun, { needsSetup, resetSetup, setupLabel } from "./FirstRun.jsx";
 import GpuCheck, { saveReport } from "./GpuCheck.jsx";
 import { RefreshIcon } from "./Icons.jsx";
@@ -243,6 +244,7 @@ export default function SettingsModal({
                 </div>
                 <button className="btn-ghost" disabled={isGenerating || hasActiveTask}
                   onClick={() => setSetup(true)}>{setupLabel(lang)}</button>
+                {window.budget3d?.distribution && <DistributionStatus si={si} />}
                 <GpuCheck busy={isGenerating} />
                 <div className="prop-row">
                   <button className="btn-ghost" id="save-diagnostics" disabled={loading} onClick={saveDiagnostics}>

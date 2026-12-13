@@ -2,6 +2,10 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require("electron");
 const path = require("path");
 const { spawn } = require("child_process");
 const fs = require("fs");
+const { pathToFileURL } = require("node:url");
+const { licenseStatus, updateStatus } = require("./distribution.cjs");
+// Only ship publisher public keys and an approved HTTPS feed in release builds.
+const distribution = Object.freeze({ licenseKey: null, updateKey: null, feed: null });
 const { waitForBackend } = require("./readiness.cjs");
 const instance = require("node:crypto").randomUUID();
 
@@ -188,6 +192,21 @@ function getErrorHtml(msg) {
 
 // ─── App lifecycle ────────────────────────────────────────────────────────────
 app.whenReady().then(() => {
+  if (standalone) {
+    const renderer = pathToFileURL(path.join(__dirname, "../dist/index.html")).href;
+    let check;
+    ipcMain.handle("studio:distribution", async event => {
+      if (!event.senderFrame || event.senderFrame !== mainWin?.webContents.mainFrame ||
+          event.senderFrame.url !== renderer) throw Error("Unexpected sender");
+      const version = app.getVersion();
+      const now = Math.floor(Date.now() / 1000);
+      if (!check || now - check.time >= 900 || now < check.time) {
+        check = { time: now, result: updateStatus(distribution, version, now) };
+      }
+      const license = await licenseStatus(app.getPath("userData"), distribution.licenseKey, now);
+      return { version, license, update: await check.result };
+    });
+  }
   if (standalone) ipcMain.handle("gpu:prefer-amd", (event, enabled) => {
     if (event.senderFrame !== mainWin?.webContents.mainFrame ||
         !event.senderFrame.url.startsWith("file:")) throw Error("Unexpected sender");
