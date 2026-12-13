@@ -181,26 +181,31 @@ export default function SettingsModal({
                 <div className="prop-row">
                   <span className="prop-key">AI runtime</span>
                   <span className="prop-val">
-                    {gpu?.available ? `CUDA ${gpu.cuda_version || ""} · ${gpu.name} · ${gpu.vram_gb} GiB`
-                      : gpu ? "CUDA unavailable" : "Checking…"}
+                    {gpu?.available ? `${gpu.runtime} ${gpu.cuda_version || gpu.hip_version || ""} / ${gpu.name} / ${gpu.vram_gb} GiB`
+                      : gpu ? "No usable GPU runtime" : "Checking..."}
                   </span>
                 </div>
                 {gpu?.adapters?.map((adapter, index) => (
                   <div className="prop-row" key={index}>
                     <span className="prop-key">GPU {index + 1}</span>
-                    <span className="prop-val">
-                      {adapter.name}{adapter.driver && ` · Driver ${adapter.driver}`}
-                    </span>
+                    <span className="prop-val">{adapter.name}{adapter.driver && ` / Driver ${adapter.driver}`}</span>
                   </div>
                 ))}
                 {gpu?.available && (
                   <div className="prop-row">
-                    <span className="prop-key">Compute capability {gpu.capability}</span>
-                    <span className="prop-val">
-                      {gpu.native_bf16 ? "Native BF16" : "No native BF16 · model compatibility unverified"}
-                    </span>
+                    <span className="prop-key">{gpu.capability ? `Compute capability ${gpu.capability}` : gpu.runtime}</span>
+                    <span className="prop-val">{gpu.native_bf16 ? "Native BF16" : "FP32 compatibility mode"}</span>
                   </div>
                 )}
+                {Object.entries(gpu?.engines || {}).map(([engine, plan]) => (
+                  <div className="prop-row" key={engine}>
+                    <span className="prop-key">{engine}</span>
+                    <span className="prop-val" title={plan.reason}>
+                      {!plan.enabled ? "GPU unavailable" : plan.experimental ? "Experimental"
+                        : plan.sequential ? "Sequential" : plan.force_offload ? "Offload" : "GPU enabled"}
+                    </span>
+                  </div>
+                ))}
                 <div className="prop-row">
                   <span className="prop-key">Budget3D Idol / Turbo</span>
                   <span className="prop-val">

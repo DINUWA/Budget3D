@@ -42,6 +42,7 @@ from typing import Literal
 
 import direct3d
 import gpu as gpu_mod
+from runtime_policy import engine_plans
 import model_manager
 import pipeline as pipeline_mod
 import trellis
@@ -195,7 +196,7 @@ def health():
     repo_ok = pipeline_mod.REPO_DIR.exists()
     return {
         "ok": True,
-        "cuda_available": g["available"],
+        "cuda_available": g["available"] and g.get("runtime", "CUDA") == "CUDA",
         "gpu": {k: g[k] for k in ("name", "vram_gb", "recommended_preset")},
         "repo_ok": repo_ok,
         "weights_present": weights,
@@ -243,8 +244,13 @@ def generate(
     clean_surface: bool = Form(True),
 ):
     g = gpu_mod.gpu_info()
-    if not g["available"]:
-        raise HTTPException(503, "CUDA GPU not available - cannot run Budget3D.")
+    plan = engine_plans(g)[engine]
+    if not plan["enabled"]:
+        raise HTTPException(503, plan["reason"])
+    if engine == "budget3d" and plan["sequential"]:
+        fast = False
+    if plan.get("force_offload"):
+        offload = True
 
     if seed is None:
         seed = random.randint(0, 2_147_483_647)
@@ -289,6 +295,8 @@ def generate(
         raise HTTPException(
             400, f"Not enough VRAM ({g['vram_gb']} GB) for this quality setting.")
 
+    if not is_glb:
+        params.update(precision=plan["precision"], sequential=plan["sequential"])
     job_id = uuid.uuid4().hex[:12]
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     extra_params = {"_output_dir": str(OUTPUTS_DIR)}
@@ -346,8 +354,9 @@ def refine_mesh(
     remove_bg: bool = Form(True),
 ):
     g = gpu_mod.gpu_info()
-    if not g["available"]:
-        raise HTTPException(503, "CUDA GPU not available - cannot run Direct3D-V3.")
+    plan = engine_plans(g)["direct3d_v3"]
+    if not plan["enabled"]:
+        raise HTTPException(503, plan["reason"])
     if resolution not in (512, 1024, 1536):
         raise HTTPException(422, "Direct3D-V3 resolution must be 512, 1024, or 1536.")
     d3d_status = direct3d.status()

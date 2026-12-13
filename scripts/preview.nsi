@@ -43,6 +43,13 @@ extract:
   StrCmp $0 0 shortcuts
   Abort "Extraction failed. Close the app, check free space and rerun setup to repair."
 shortcuts:
+  !ifdef STUDIO_UPDATE
+  SetOutPath "$INSTDIR"
+  ClearErrors
+  File /r "${STUDIO_UPDATE}\*"
+  IfErrors 0 +2
+  Abort "Unable to update Studio. Close the app and retry."
+  !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   !ifndef TEST
   SetOutPath "$INSTDIR"

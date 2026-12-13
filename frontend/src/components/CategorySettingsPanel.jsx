@@ -136,6 +136,8 @@ export default function CategorySettingsPanel({
   const [showClayPrompt, setShowClayPrompt] = useState(false);
   const [copiedClayPrompt, setCopiedClayPrompt] = useState(false);
   const rec = gpu?.recommended_preset;
+  const gpuPlan = gpu?.engines?.[isMesh ? activeMeshEngine : isRefine ? "direct3d_v3" : "budget3d"];
+  const gpuBlocked = gpuPlan ? !gpuPlan.enabled : backend && !backend.cuda_available;
 
   async function copyClayPrompt() {
     try {
@@ -175,7 +177,7 @@ export default function CategorySettingsPanel({
     isGenerating ||
     !hasInput ||
     ((isMesh || isRefine) && !engineStatus?.ready) ||
-    (backend && !backend.cuda_available);
+    gpuBlocked;
 
   return (
     <aside className="settings-sidebar" aria-label="Category settings">
@@ -354,7 +356,8 @@ export default function CategorySettingsPanel({
               <ToggleSwitch
                 label="CPU / RAM Offloading"
                 hint={t("mesh.hint.offload")}
-                checked={params.offload}
+                checked={Boolean(gpuPlan?.force_offload || params.offload)}
+                disabled={Boolean(gpuPlan?.force_offload)}
                 onChange={(v) => setParams((p) => ({ ...p, offload: v }))}
               />
               <ToggleSwitch
@@ -391,6 +394,7 @@ export default function CategorySettingsPanel({
                 {GS_QUALITIES.map((q) => (
                   <button
                     key={q.key}
+                    disabled={Boolean(gpu?.vram_gb && gpu?.presets?.[q.key]?.min_vram_gb > gpu.vram_gb)}
                     type="button"
                     className={`preset-chip ${params.quality === q.key ? "selected" : ""}`}
                     onClick={() =>
@@ -753,9 +757,13 @@ export default function CategorySettingsPanel({
           </>
         )}
 
-        {backend && !backend.cuda_available && (
+        {!isPlaceholder && gpuBlocked && (
+          <div className="inline-alert warn">{gpuPlan?.reason || t("gpu.cudaMissing")}</div>
+        )}
+        {!gpuBlocked && isGsplat && gpuPlan?.sequential && (
           <div className="inline-alert warn">
-            {t("gpu.cudaMissing")}
+            {gpuPlan.experimental ? "Experimental " : ""}{gpuPlan.precision.toUpperCase()} mode.
+            Stages run separately to reduce GPU memory use.
           </div>
         )}
       </div>

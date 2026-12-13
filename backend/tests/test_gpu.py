@@ -26,7 +26,7 @@ class GpuTests(unittest.TestCase):
             self.assertFalse(gpu.gpu_info()["available"])
 
     def test_mixed_adapters_and_legacy_precision(self):
-        for native, preset in [(True, "high"), (False, None)]:
+        for native, preset in [(True, "high"), (False, "low")]:
             active = dict(name="NVIDIA", vram_gb=11, native_bf16=native)
             with patch.object(gpu, "adapters", return_value=[dict(name="AMD")]), \
                     patch.object(gpu, "runtime_probe", return_value=active):
@@ -34,3 +34,68 @@ class GpuTests(unittest.TestCase):
                 self.assertEqual(result["name"], "NVIDIA")
                 self.assertEqual(len(result["adapters"]), 2)
                 self.assertEqual(result["recommended_preset"], preset)
+
+    def test_external_rocm_only_routes_idol(self):
+        from runtime_policy import engine_plans
+        plans = engine_plans(dict(available=True, runtime="ROCm", external=True,
+                                  native_bf16=False, vram_gb=16))
+        self.assertTrue(plans["budget3d"]["enabled"])
+        self.assertTrue(plans["budget3d"]["sequential"])
+        self.assertEqual(plans["budget3d"]["precision"], "fp32")
+        for key in ("trellis2", "direct3d_v3", "pixal3d", "pixal3d_multiview"):
+            self.assertFalse(plans[key]["enabled"])
+
+    def test_legacy_and_vram(self):
+        from runtime_policy import engine_plans
+        g = dict(available=True, runtime="CUDA", native_bf16=False, vram_gb=8)
+        self.assertTrue(engine_plans(g)["budget3d"]["experimental"])
+        self.assertFalse(engine_plans(g)["trellis2"]["enabled"])
+        self.assertFalse(engine_plans(dict(g, vram_gb=4))["budget3d"]["enabled"])
+        plans = engine_plans(dict(g, native_bf16=True))
+        self.assertTrue(plans["trellis2"]["force_offload"])
+        self.assertTrue(plans["budget3d"]["sequential"])
+
+    def test_api_routes_legacy_gpu(self):
+        from tempfile import TemporaryDirectory
+        client = TestClient(app.app)
+        g = dict(available=True, runtime="CUDA", native_bf16=False, vram_gb=8)
+        with TemporaryDirectory() as tmp, patch.object(gpu, "gpu_info", return_value=g), \
+                patch.object(app, "UPLOADS_DIR", Path(tmp)), patch.object(app, "JOBS", {}), \
+                patch.object(app.pipeline_mod, "start_job") as start:
+            result = client.post("/api/generate", data={"quality": "low", "fast": "true"},
+                                 files={"image": ("a.png", b"fixture", "image/png")})
+            self.assertEqual(result.status_code, 200, result.text)
+            params = start.call_args.args[0].params
+            self.assertTrue(params["sequential"])
+            self.assertFalse(params["fast"])
+            self.assertEqual(params["precision"], "fp32")
+            result = client.post("/api/generate", data={"engine": "trellis2"})
+            self.assertEqual(result.status_code, 503)
+
+    def test_amd_probe_requires_hip_and_working_runtime(self):
+        import json
+        import os
+        import runtime_policy as policy
+        from types import SimpleNamespace
+        self.addCleanup(policy.select_runtime.cache_clear)
+        env = {"BUDGET3D_ROCM_PYTHON": sys.executable, "BUDGET3D_CUDA_PYTHON": ""}
+        with patch.dict(os.environ, env), patch.object(policy, "probe", return_value=None), \
+                patch.object(policy.subprocess, "run") as run:
+            for runtime in ("CUDA", "ROCm"):
+                policy.select_runtime.cache_clear()
+                run.return_value = SimpleNamespace(stdout=json.dumps({"runtime": runtime}))
+                result, path = policy.select_runtime()
+                if runtime == "CUDA":
+                    self.assertIsNone(result)
+                else:
+                    self.assertTrue(result["external"])
+                    self.assertEqual(path, sys.executable)
+
+    def test_builtin_runtime_wins(self):
+        import runtime_policy as policy
+        self.addCleanup(policy.select_runtime.cache_clear)
+        policy.select_runtime.cache_clear()
+        with patch.object(policy, "probe", return_value={"runtime": "CUDA"}), \
+                patch.object(policy.subprocess, "run") as run:
+            self.assertEqual(policy.select_runtime(), ({"runtime": "CUDA"}, None))
+            run.assert_not_called()

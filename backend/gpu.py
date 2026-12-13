@@ -12,6 +12,7 @@ from __future__ import annotations
 from functools import lru_cache
 import sys
 import subprocess
+from runtime_policy import engine_plans, select_runtime
 import json
 
 PRESETS = {
@@ -84,18 +85,8 @@ def adapters():
     return rows
 
 
-@lru_cache(maxsize=1)
 def runtime_probe():
-    '''Only enable generation after the default CUDA device runs a kernel.'''
-    import torch
-    if not torch.version.cuda or not torch.cuda.is_available():
-        return None
-    props = torch.cuda.get_device_properties(0)
-    if (torch.ones(1, device="cuda:0") + 1).item() != 2:
-        return None
-    return dict(name=props.name, vram_gb=round(props.total_memory / 1024**3, 1),
-                capability=f"{props.major}.{props.minor}", cuda_version=torch.version.cuda,
-                native_bf16=props.major >= 8)
+    return select_runtime()[0]
 
 
 def gpu_info() -> dict:
@@ -108,13 +99,19 @@ def gpu_info() -> dict:
     except Exception:
         active = None
     if active:
-        info.update(active, available=True, runtime="CUDA", triton=triton_available())
+        info.update(active)
+        info.update(available=True, runtime=active.get("runtime", "CUDA"),
+                    triton=bool(active["native_bf16"] and not active.get("external")
+                                and active["vram_gb"] >= 8.5 and triton_available()))
         if active["native_bf16"]:
             info["recommended_preset"] = recommend_preset(active["vram_gb"])
         if not any(d["name"] == active["name"] for d in devices):
-            devices.append(dict(name=active["name"], vendor="NVIDIA", driver=None))
+            devices.append(dict(name=active["name"], vendor=vendor(active["name"]), driver=None))
     else:
         info["name"] = devices[0]["name"] if devices else None
+    info["engines"] = engine_plans(info)
+    if info["engines"]["budget3d"]["experimental"] and info["engines"]["budget3d"]["enabled"]:
+        info["recommended_preset"] = "low"
     return info
 
 
