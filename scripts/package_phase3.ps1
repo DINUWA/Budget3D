@@ -25,6 +25,8 @@ $BaseManifest = "$Stage/base-files.txt"
 if ((Get-FileHash $BaseManifest).Hash -ne '1A005F98698FE74642A980435889306C8642DC1A602F5FC86CD1F1E7EA6730BF') {
     throw 'Expected the original Phase 2 files.txt as base-files.txt'
 }
+node "$PSScriptRoot/collect_notices.cjs" $BaseManifest "$Patch/Notices"
+if ($LASTEXITCODE) { throw 'License inventory failed' }
 $Names = [IO.File]::ReadAllLines($BaseManifest)
 $Names += Get-ChildItem $Patch -Recurse -File | ForEach-Object { $_.FullName.Substring($Patch.Length + 1) }
 [IO.File]::WriteAllLines("$Stage/files.txt",[string[]]($Names | Sort-Object -Unique),[Text.Encoding]::Unicode)
