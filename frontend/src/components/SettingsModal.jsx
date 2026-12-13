@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { pauseModelInstall, cancelModelInstall, installModel, listModels, uninstallModel } from "../api.js";
 import { SUPPORTED_LANGUAGES, useLanguage } from "../i18n.jsx";
+import GpuCheck from "./GpuCheck.jsx";
 import { RefreshIcon } from "./Icons.jsx";
 
 function formatBytes(bytes) {
@@ -186,6 +187,7 @@ export default function SettingsModal({
                       : gpu ? "No usable GPU runtime" : "Checking..."}
                   </span>
                 </div>
+                <GpuCheck busy={isGenerating} />
                 {gpu?.adapters?.map((adapter, index) => (
                   <div className="prop-row" key={index}>
                     <span className="prop-key">GPU {index + 1}</span>

@@ -25,6 +25,7 @@ for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
+import subprocess
 import uuid
 import random
 import re
@@ -218,6 +219,32 @@ def health():
 @app.get("/api/gpu")
 def gpu():
     return gpu_mod.gpu_info()
+
+
+@app.post("/api/gpu/check")
+def check_gpu(target: Literal["current", "gtx", "radeon"] = "current"):
+    root = Path(__file__).resolve().parents[1]
+    helper = root / "scripts/gpu_trial.py"
+    if getattr(sys, "frozen", False) or not helper.is_file():
+        raise HTTPException(503, "GPU checks require the standalone preview.")
+    if not pipeline_mod.GPU_LOCK.acquire(blocking=False):
+        raise HTTPException(409, "GPU busy. Wait for the current job to finish.")
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", str(helper), "--studio", str(root),
+             "--target", target, "--stdout"],
+            capture_output=True, check=True, timeout=420,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        report = json.loads(proc.stdout)
+        if not isinstance(report, dict) or report.get("target") != target or "gpu" not in report:
+            raise ValueError("Invalid probe result")
+        return report
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "GPU check timed out. Check the driver and retry.") from None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise HTTPException(503, "GPU check failed. Verify the installed runtime and driver.") from None
+    finally:
+        pipeline_mod.GPU_LOCK.release()
 
 
 @app.post("/api/generate")

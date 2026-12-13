@@ -77,6 +77,10 @@ def _attempt(job, cmd):
     stage = "preprocessing"
     oom = False
     for line in job._proc.stdout:
+        if line.startswith("GPU headroom low, switching image encoders to CPU"):
+            job.params["cpu_encoder"] = True
+            if "--cpu-encoder" not in cmd:
+                cmd.append("--cpu-encoder")
         if re.search(r"(?:CUDA|HIP) out of memory|torch(?:[.]cuda)?[.]OutOfMemoryError", line, re.I):
             oom = True
         if job._cancel.is_set():

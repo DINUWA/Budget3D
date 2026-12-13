@@ -13,6 +13,8 @@ $Backend = "$Patch/resources/studio/backend"
 $UI = "$Build/ui"
 New-Item -ItemType Directory $Backend,$UI | Out-Null
 Copy-Item "$Root/backend/*.py" $Backend
+New-Item -ItemType Directory "$Patch/resources/studio/scripts" | Out-Null
+Copy-Item "$PSScriptRoot/gpu_trial.py" "$Patch/resources/studio/scripts"
 Push-Location "$Root/frontend"
 try {
     npm.cmd run build

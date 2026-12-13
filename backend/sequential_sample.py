@@ -8,6 +8,15 @@ import sys
 import storage_paths as storage
 
 
+def low_encoder_memory(torch, native):
+    # Phase 4 FP32 DINO peaked at 3638 MiB. Leave headroom for the driver.
+    try:
+        free_bytes, _ = torch.cuda.mem_get_info()
+    except (AttributeError, RuntimeError, OSError):
+        return False
+    return free_bytes < (2560 if native else 4096) * 1024**2
+
+
 def prepare_inputs(pre, path, native, torch, report, cpu_encoder=False):
     """Keep only the active image network on the GPU."""
     import numpy as np
@@ -91,6 +100,9 @@ def main():
     native = args.precision == "bf16"
     print("Preprocessing", args.precision)
     pre = ImagePreprocessor(base, "cpu", args.mode)
+    if not args.cpu_encoder and low_encoder_memory(torch, native):
+        print("GPU headroom low, switching image encoders to CPU", flush=True)
+        args.cpu_encoder = True
     prepared, cond = prepare_inputs(pre, args.image, native, torch, report, args.cpu_encoder)
     del pre
     report("VAE")

@@ -45,3 +45,55 @@ Close Studio to avoid competing GPU jobs. No result is uploaded automatically.
 The first development check used the extracted Phase 6 backend and the
 development Python environment on an RTX 5070. Physical GTX, supported
 Radeon and clean Windows runs still need separate evidence.
+
+## Phase 7 desktop preview
+
+Open Settings > General > GPU diagnostics. Choose Current preference to
+probe using the backend's startup preference, GeForce GTX for a GTX-only
+result or Radeon ROCm for an AMD-first trial. Run check starts a separate
+process and leaves the active engine and saved preference unchanged.
+Restart Studio after changing the AMD preference. A CUDA fallback is
+identified explicitly. Save JSON report downloads the probe result locally.
+A runtime check never starts generation. Use the kit above for a PLY trial.
+
+The diagnostic POST /api/gpu/check accepts current, gtx and radeon. It
+rejects simultaneous GPU work with HTTP 409 and bounds the subprocess
+duration. The packaged helper is resources/studio/scripts/gpu_trial.py.
+The CLI also supports --target current and --stdout for probe-only JSON.
+
+### Memory handling
+
+The sequential sampler checks available VRAM before preprocessing. When
+less than 4096 MiB is available for FP32 or 2560 MiB for native BF16, the
+image encoders move to CPU. These thresholds are heuristics. The FP32
+threshold includes headroom above the Phase 4 DINO measurement. If the
+driver cannot report free memory, the existing device plan remains in use.
+If GPU memory is exhausted after automatic CPU selection, the one allowed
+retry reduces the token budget. Check cpu_encoder, memory_retry and budget
+in the generation report. CPU encoding can increase system RAM and time.
+
+### Verification
+
+Run the backend unit suite, scripts/test_gpu_trial.py, and the frontend
+storage test. After npm run build in frontend, run the hidden Electron
+test with node_modules/electron/dist/electron.exe tests/gpu_check.cjs.
+It uses a simulated Radeon fallback and verifies the downloaded JSON.
+Real API probes were tested separately against the available devices.
+
+### Development results, 2026-12-13
+
+- 59 backend tests, six trial tests, the storage test and the Electron
+  Settings simulation passed. The RTX 5070 returned ready for current,
+  expected_gtx for GTX and expected_rocm with CUDA fallback for Radeon.
+- The full isolated NSIS test used the test flag to suppress registry and
+  shortcut changes. After a dropdown color adjustment, the final app.asar
+  was copied into that installation. All 23 overlay files matched the final
+  EXE. Empty-model health and loopback model install, repair and removal passed.
+- The packaged trial used cached weights in a temporary Model Management
+  layout, avocado.webp, an RTX 5070 and the Low Turbo 40% budget. After
+  correcting a broken link in the test fixture, generation produced a Y-up
+  PLY with 262144 finite vertices and no memory retry. The free-memory switch
+  and retry were tested with simulated low memory, not a physical GTX.
+- Pending external verification includes physical GTX and supported Radeon
+  generation, clean Windows 11 installation and the Phase 6 release approvals.
+  This preview is unsigned. No uncommitted Ideogram changes were packaged.
