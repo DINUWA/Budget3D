@@ -1,5 +1,6 @@
 """Offline Windows preview GPU trial. Use the Python shipped with Studio."""
 import argparse
+import hashlib
 from datetime import datetime, timezone
 import json
 import os
@@ -9,11 +10,19 @@ import sys
 import time
 
 
+def digest(path):
+    sha = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
 def assess(info, target):
     if not info.get("available"):
         return "runtime_unavailable"
     runtime = info.get("runtime")
-    if target == "radeon" and runtime != "ROCm":
+    if target == "radeon" and (runtime != "ROCm" or not re.search(r"\bRadeon\b", info.get("name") or "", re.I)):
         return "expected_rocm"
     if target == "gtx" and (runtime != "CUDA" or not re.search(r"\bGTX\b", info.get("name") or "", re.I)):
         return "expected_gtx"
@@ -37,6 +46,11 @@ def run(args, report):
     backend = args.studio.resolve() / "backend"
     if not (backend / "runtime_policy.py").is_file():
         return "missing_backend"
+    report["backend_sha256"] = {
+        name: digest(backend / name)
+        for name in ("gpu.py", "runtime_policy.py", "pipeline.py")
+        if (backend / name).is_file()
+    }
     sys.path.insert(0, str(backend))
     os.environ.update(HF_HUB_OFFLINE="1", PYTHONNOUSERSITE="1", PYTHONPATH="")
     if args.target != "current":
@@ -77,6 +91,7 @@ def run(args, report):
         return "generation_failed"
     try:
         report["vertices"] = inspect_ply(job.output_path)
+        report["ply_sha256"] = digest(job.output_path)
     except Exception:
         return "invalid_ply"
     report["generation"] = "passed"

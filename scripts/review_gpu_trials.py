@@ -4,6 +4,14 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
+
+
+PHASE8_BACKEND = {
+    "gpu.py": "f8c9442f936c7191b7c2cf59f898a80af26960a20144f3546388e86db83b7288",
+    "runtime_policy.py": "89eaa703466aeba0dcf31563f4dd52b4fb44a5d0442b93bf6701ad944248ec7a",
+    "pipeline.py": "22e7938bca795eab1bcefce05a0755cc03bdb9ac28c754f7bdee91f0c510b094",
+}
 
 
 def classify(report, target):
@@ -41,7 +49,31 @@ def classify(report, target):
     return "passed"
 
 
-def review(path, target):
+def verify_output(report, folder):
+    if report.get("backend_sha256") != PHASE8_BACKEND:
+        return "unexpected_backend"
+    # Isolated Python (-I) omits the kit directory from its import path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from gpu_trial import digest, inspect_ply
+    finally:
+        sys.path.pop(0)
+    ply = folder / "outputs" / "trial.ply"
+    if not ply.is_file():
+        return "missing_ply"
+    try:
+        if digest(ply) != report.get("ply_sha256"):
+            return "ply_mismatch"
+        if inspect_ply(ply) != report["vertices"]:
+            return "vertex_mismatch"
+    except ImportError:
+        return "missing_reader"
+    except Exception:
+        return "invalid_ply"
+    return "passed"
+
+
+def review(path, target, verify=False):
     if path is None:
         return {"result": "missing"}
     try:
@@ -49,6 +81,8 @@ def review(path, target):
     except (OSError, ValueError, RecursionError):
         return {"result": "unreadable"}
     result = classify(report, target)
+    if verify and result == "passed":
+        result = verify_output(report, path.parent)
     if result == "passed":
         return {"result": result, "vertices": report["vertices"], "seconds": report["seconds"]}
     return {"result": result}
@@ -59,10 +93,13 @@ def main(argv=None):
     parser.add_argument("--gtx", type=Path, help="GTX gpu.json")
     parser.add_argument("--radeon", type=Path, help="Radeon gpu.json")
     parser.add_argument("--output", type=Path, help="New summary JSON file")
+    parser.add_argument("--verify-outputs", action="store_true",
+                        help="Require Phase 8 backend hashes and recheck each local outputs/trial.ply")
     args = parser.parse_args(argv)
-    results = {key: review(getattr(args, key), key) for key in ("gtx", "radeon")}
+    results = {key: review(getattr(args, key), key, args.verify_outputs) for key in ("gtx", "radeon")}
     passed = all(row["result"] == "passed" for row in results.values())
-    text = json.dumps({"both_reports_passed": passed, **results}, indent=2)
+    text = json.dumps({"mode": "local_ply" if args.verify_outputs else "reports",
+                       "both_reports_passed": passed, **results}, indent=2)
     if args.output:
         try:
             with args.output.open("x", encoding="utf-8") as file:

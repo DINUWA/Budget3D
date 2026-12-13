@@ -3,9 +3,12 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import unittest
 
-from review_gpu_trials import classify, main
+from review_gpu_trials import PHASE8_BACKEND, classify, main, review
+from gpu_trial import digest
 
 
 def trial(target):
@@ -56,6 +59,55 @@ class TestReview(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main(args)
             self.assertEqual(out.read_text(), original)
+
+    def test_strict_output_integrity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "gpu.json"
+            ply = root / "outputs" / "trial.ply"
+            ply.parent.mkdir()
+            data = dict(trial("gtx"), vertices=1)
+
+            def result():
+                path.write_text(json.dumps(data))
+                return review(path, "gtx", verify=True)["result"]
+
+            self.assertEqual(result(), "unexpected_backend")
+            data["backend_sha256"] = PHASE8_BACKEND
+            self.assertEqual(result(), "missing_ply")
+            header = ("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\n"
+                      "property float y\nproperty float z\nend_header\n")
+            ply.write_text(header + "1 2 3\n")
+            data["ply_sha256"] = digest(ply)
+            self.assertEqual(result(), "passed")
+            data["vertices"] = 2
+            self.assertEqual(result(), "vertex_mismatch")
+            ply.write_text(header + "1 2 nan\n")
+            self.assertEqual(result(), "ply_mismatch")
+            data["ply_sha256"] = digest(ply)
+            self.assertEqual(result(), "invalid_ply")
+
+    def test_isolated_kit_pair(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cmd = [sys.executable, "-I", "-B", str(Path(__file__).with_name("review_gpu_trials.py")),
+                   "--verify-outputs"]
+            for target in ("gtx", "radeon"):
+                ply = root / target / "outputs" / "trial.ply"
+                ply.parent.mkdir(parents=True)
+                ply.write_text("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\n"
+                               "property float y\nproperty float z\nend_header\n1 2 3\n")
+                data = dict(trial(target), vertices=1, backend_sha256=PHASE8_BACKEND,
+                            ply_sha256=digest(ply))
+                path = root / target / "gpu.json"
+                path.write_text(json.dumps(data))
+                cmd.extend(["--" + target, str(path)])
+            result = subprocess.run(cmd, capture_output=True, check=True)
+            self.assertTrue(json.loads(result.stdout)["both_reports_passed"])
+            ply.write_text("changed")
+            result = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(json.loads(result.stdout)["radeon"]["result"], "ply_mismatch")
 
     def test_missing_and_invalid(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as buf:

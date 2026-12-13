@@ -64,10 +64,12 @@ class TrialTests(unittest.TestCase):
             with patch.dict(sys.modules, gpu=gpu, pipeline=pipeline), patch.dict(trial.os.environ), \
                     patch.object(sys, "path", sys.path.copy()):
                 self.assertEqual(trial.run(args, {}), "invalid_ply")
+                job.output_path.write_bytes(b"mocked PLY")
                 report = {}
                 with patch.object(trial, "inspect_ply", return_value=123):
                     self.assertEqual(trial.run(args, report), "passed")
                 self.assertEqual(report["vertices"], 123)
+                self.assertEqual(report["ply_sha256"], trial.digest(job.output_path))
                 self.assertEqual(report["generation"], "passed")
 
     def test_ply(self):
