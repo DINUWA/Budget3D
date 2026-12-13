@@ -763,7 +763,9 @@ export default function CategorySettingsPanel({
         {!gpuBlocked && isGsplat && gpuPlan?.sequential && (
           <div className="inline-alert warn">
             {gpuPlan.experimental ? "Experimental " : ""}{gpuPlan.precision.toUpperCase()} mode.
-            Stages run separately to reduce GPU memory use.
+            {gpuPlan.cpu_encoder
+              ? "Image encoding runs on CPU. A GPU memory error triggers one retry at a lower token budget."
+              : "Stages run separately to reduce GPU memory use."}
           </div>
         )}
       </div>

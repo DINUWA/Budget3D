@@ -67,6 +67,74 @@ def _set_stage(job: Job, stage: str, base: float):
     job.progress = max(job.progress, base)
 
 
+def _attempt(job, cmd):
+    _set_stage(job, "preprocessing", 0.03)
+    job._proc = subprocess.Popen(
+        cmd, cwd=REPO_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace")
+
+    step_re = re.compile(r"step\s+(\d+)\s*/\s*(\d+)", re.I)
+    stage = "preprocessing"
+    oom = False
+    for line in job._proc.stdout:
+        if re.search(r"(?:CUDA|HIP) out of memory|torch(?:[.]cuda)?[.]OutOfMemoryError", line, re.I):
+            oom = True
+        if job._cancel.is_set():
+            job._proc.kill()
+            raise RuntimeError("Cancelled")
+        line = line.strip()
+        print(f"[budget3d {job.job_id}] {line}")
+        if ("sample" in line.lower() or "loaded" in line.lower()
+                or "euler" in line.lower() or "diffus" in line.lower()):
+            stage = "sampling"
+            _set_stage(job, "sampling", 0.10)
+        m = step_re.search(line)
+        if m and stage == "sampling":
+            cur, total = int(m.group(1)), int(m.group(2))
+            _set_stage(job, "sampling", 0.10 + 0.72 * cur / max(total, 1))
+        if "decod" in line.lower() or "gaussian" in line.lower() or "splat" in line.lower():
+            _set_stage(job, "decoding", 0.85)
+        if "render" in line.lower() or "orbit" in line.lower():
+            _set_stage(job, "decoding", 0.92)
+
+    code = job._proc.wait()
+    return code, oom
+
+
+def run_with_recovery(job, cmd):
+    """Retry only GPU exhaustion, in a fresh process under the same GPU lock."""
+    for attempt in range(2):
+        if job._cancel.is_set():
+            raise RuntimeError("Cancelled")
+        code, oom = _attempt(job, cmd)
+        if job._cancel.is_set():
+            raise RuntimeError("Cancelled")
+        if not code:
+            return
+        if not oom:
+            raise RuntimeError(f"Sampler exited with code {code}")
+        if attempt:
+            raise RuntimeError("GPU memory exhausted after retry. Close GPU apps or reduce the token budget.")
+
+        params = job.params
+        cmd = [arg for arg in cmd if arg != "--fast"]
+        if "--cpu-encoder" in cmd:
+            budget = float(params["budget"])
+            if budget <= 0.0625:
+                raise RuntimeError("GPU memory exhausted at minimum token budget with CPU encoding.")
+            params["requested_budget"] = budget
+            params["budget"] = max(0.0625, budget / 2)
+            cmd[cmd.index("--budget") + 1] = str(params["budget"])
+        else:
+            cmd.append("--cpu-encoder")
+        cmd[3] = str(Path(__file__).with_name("sequential_sample.py"))
+        if "--precision" not in cmd:
+            cmd.extend(["--precision", params.get("precision", "fp32")])
+        params.update(cpu_encoder=True, sequential=True, fast=False, memory_retry=True)
+        job.progress = 0.0
+        print(f"[budget3d {job.job_id}] GPU memory exhausted, retrying with CPU encoding")
+
+
 def _run(job: Job):
     acquired = False
     try:
@@ -114,35 +182,9 @@ def _run(job: Job):
             cmd[0] = interpreter or cmd[0]
             cmd[3] = str(Path(__file__).with_name("sequential_sample.py"))
             cmd += ["--precision", params["precision"]]
-        _set_stage(job, "preprocessing", 0.03)
-        job._proc = subprocess.Popen(
-            cmd, cwd=REPO_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace")
-
-        step_re = re.compile(r"step\s+(\d+)\s*/\s*(\d+)", re.I)
-        stage = "preprocessing"
-        for line in job._proc.stdout:
-            if job._cancel.is_set():
-                job._proc.kill()
-                raise RuntimeError("Cancelled")
-            line = line.strip()
-            print(f"[budget3d {job.job_id}] {line}")
-            if ("sample" in line.lower() or "loaded" in line.lower()
-                    or "euler" in line.lower() or "diffus" in line.lower()):
-                stage = "sampling"
-                _set_stage(job, "sampling", 0.10)
-            m = step_re.search(line)
-            if m and stage == "sampling":
-                cur, total = int(m.group(1)), int(m.group(2))
-                _set_stage(job, "sampling", 0.10 + 0.72 * cur / max(total, 1))
-            if "decod" in line.lower() or "gaussian" in line.lower() or "splat" in line.lower():
-                _set_stage(job, "decoding", 0.85)
-            if "render" in line.lower() or "orbit" in line.lower():
-                _set_stage(job, "decoding", 0.92)
-
-        code = job._proc.wait()
-        if code != 0:
-            raise RuntimeError(f"sample.py exited with code {code}")
+        if params.get("cpu_encoder"):
+            cmd.append("--cpu-encoder")
+        run_with_recovery(job, cmd)
 
         if not out_path.exists():
             raise RuntimeError("sample.py finished but no .ply was produced")

@@ -8,7 +8,7 @@ import sys
 import storage_paths as storage
 
 
-def prepare_inputs(pre, path, native, torch, report):
+def prepare_inputs(pre, path, native, torch, report, cpu_encoder=False):
     """Keep only the active image network on the GPU."""
     import numpy as np
     from PIL import Image
@@ -19,28 +19,29 @@ def prepare_inputs(pre, path, native, torch, report):
                            image_size=1024, crop_margin=pre.margin)
         del pre.birefnet
         report("Background removal")
-        pixels = torch.from_numpy(np.array(prepared)).permute(2, 0, 1).float().div(255)[None].to("cuda")
+        device = "cpu" if cpu_encoder else "cuda"
+        pixels = torch.from_numpy(np.array(prepared)).permute(2, 0, 1).float().div(255)[None].to(device)
         encoder = pre.encoder
         encoder.device = pixels.device
-        if not native:
+        if cpu_encoder or not native:
             encoder.dinov3.float()
-        encoder.dinov3.to("cuda")
+        encoder.dinov3.to(device)
         vision = encoder._dinov3_tokens(pixels)
         del encoder.dinov3
         report("DINOv3")
         vae = encoder.flux2_vae
-        if not native:
+        if cpu_encoder or not native:
             vae.float()
             # The upstream encoder passes BF16 pixels even when the VAE is FP32.
             encode = vae.encode
             vae.encode = lambda value: encode(value.float())
-        vae.to("cuda")
+        vae.to(device)
         try:
             texture = encoder._flux2_tokens(pixels)
         finally:
-            if not native:
+            if cpu_encoder or not native:
                 del vae.encode
-        return prepared, TensorDict({"feature1": vision, "feature2": texture}, batch_size=1)
+        return prepared, TensorDict({"feature1": vision, "feature2": texture}, batch_size=1).to("cuda")
 
 
 def main():
@@ -53,6 +54,7 @@ def main():
     parser.add_argument("--lora")
     parser.add_argument("--turbo", action="store_true")
     parser.add_argument("--vram-limit-mib", type=int, help="Optional PyTorch allocator ceiling for testing")
+    parser.add_argument("--cpu-encoder", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(Path.cwd()))
     import torch
@@ -83,7 +85,7 @@ def main():
     native = args.precision == "bf16"
     print("Preprocessing", args.precision)
     pre = ImagePreprocessor(base, "cpu", args.mode)
-    prepared, cond = prepare_inputs(pre, args.image, native, torch, report)
+    prepared, cond = prepare_inputs(pre, args.image, native, torch, report, args.cpu_encoder)
     del pre
     report("VAE")
 

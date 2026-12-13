@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 
-CUDA_LOW_MIN_GIB = 5.5
+CUDA_LOW_MIN_GIB = 3.5
 
 
 def probe():
@@ -74,8 +74,9 @@ def engine_plans(info):
     elif kind != 'CUDA' and memory < 7.5:
         reason = "FP32 compatibility mode needs an 8 GB class GPU in this build."
     elif memory < CUDA_LOW_MIN_GIB:
-        reason = "Idol Low requires a 6 GB class CUDA GPU or larger."
+        reason = "Idol Low requires a 4 GB class CUDA GPU or larger."
     idol = dict(enabled=not reason, reason=reason, sequential=sequential,
+                cpu_encoder=not reason and memory < 5.5,
                 precision=("bf16" if native else "fp32") if active else None,
                 experimental=active and (external or not native or memory < 6.5))
     mesh_reason = ""

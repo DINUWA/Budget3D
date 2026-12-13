@@ -296,7 +296,8 @@ def generate(
             400, f"Not enough VRAM ({g['vram_gb']} GB) for this quality setting.")
 
     if not is_glb:
-        params.update(precision=plan["precision"], sequential=plan["sequential"])
+        params.update(precision=plan["precision"], sequential=plan["sequential"],
+                      cpu_encoder=plan["cpu_encoder"])
     job_id = uuid.uuid4().hex[:12]
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     extra_params = {"_output_dir": str(OUTPUTS_DIR)}

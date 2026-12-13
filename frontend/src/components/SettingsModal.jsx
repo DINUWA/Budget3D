@@ -201,7 +201,7 @@ export default function SettingsModal({
                   <div className="prop-row" key={engine}>
                     <span className="prop-key">{engine}</span>
                     <span className="prop-val" title={plan.reason}>
-                      {!plan.enabled ? "GPU unavailable" : plan.experimental ? "Experimental"
+                      {!plan.enabled ? "GPU unavailable" : plan.cpu_encoder ? "Experimental / CPU encoder" : plan.experimental ? "Experimental"
                         : plan.sequential ? "Sequential" : plan.force_offload ? "Offload" : "GPU enabled"}
                     </span>
                   </div>
