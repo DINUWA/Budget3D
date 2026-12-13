@@ -31,8 +31,8 @@ and its compiled CUDA extension. Both venv base interpreters must exist.
     ./scripts/test_installer.ps1
 
 Each build writes releases/preview-*. Distribute only the EXE and archive
-after release approval. The test uses an isolated miniature archive and
-omits registry and shortcut changes. It exercises digest failure, installation,
+after release approval. The miniature test uses a dedicated registry key
+and skips shortcuts. It exercises digest failure, installation,
 repair, uninstallation and preservation of an extra file.
 
 ## Verification status
