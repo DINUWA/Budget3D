@@ -35,7 +35,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Review') {
 }
 if ([bool]$Models -ne [bool]$Image) { throw 'Provide both -Models and -Image for generation.' }
 if (!(Test-Path -LiteralPath "$studio\backend\runtime_policy.py" -PathType Leaf)) {
-    throw 'This backend lacks runtime_policy.py. Use the Phase 8 final installation.'
+    throw 'This backend lacks runtime_policy.py. Use the Phase 13 preview installation.'
 }
 $Target = $Target.ToLowerInvariant()
 $folder = Join-Path $Destination "$Target-$id"

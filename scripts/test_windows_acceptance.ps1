@@ -1,12 +1,12 @@
 # Run the acceptance checks against simulated Windows integration states.
 $ErrorActionPreference = 'Stop'
-$out = Join-Path $PSScriptRoot ("..\releases\phase9\fixture-" + [guid]::NewGuid().ToString('N'))
+$out = Join-Path $PSScriptRoot ("..\releases\phase14\fixture-" + [guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($out)
 $tool = Join-Path $out 'windows_acceptance.ps1'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows_acceptance.ps1') -Destination $tool
 @'
 param($Root,[switch]$Removed)
-$expected = if ($Removed) { 0 } else { 91676 }
+$expected = if ($Removed) { 0 } else { 91677 }
 [pscustomobject]@{
     managedFilesPresent = if ($case -eq 'residual') { 1 } else { $expected }
     managedFilesExpected = $expected
@@ -17,7 +17,7 @@ $expected = if ($Removed) { 0 } else { 91676 }
 try { & $tool -Step Package | Out-Null }
 catch { if ($_.Exception.Message -notlike 'Failed checks:*') { throw } }
 $missing = Get-Content -LiteralPath (Get-ChildItem "$out\Reports\Package-*.json").FullName -Raw | ConvertFrom-Json
-if ($missing.passed -ne $false -or $missing.checks.Phase8Installer -ne $false -or $missing.checks.RuntimeArchive -ne $false) {
+if ($missing.passed -ne $false -or $missing.checks.Phase13Installer -ne $false -or $missing.checks.RuntimeArchive -ne $false) {
     throw 'Missing setup pair was accepted'
 }
 Write-Host 'Passed missing package'
@@ -25,7 +25,7 @@ $install = 'D:\Test User\Studio'
 function Get-CimInstance { @{ ProductType=1; BuildNumber=22631; Architecture=9 } }
 function Get-ItemProperty {
     if ($case -eq 'unregistered') { return }
-    @{ DisplayName='Budget3D Studio Preview'; InstallLocation=$install; UninstallString='"' + $install + '\Uninstall.exe"' }
+    @{ DisplayName='Budget3D Studio Preview'; DisplayVersion='0.1.0 Preview'; EstimatedSize=19127347; InstallLocation=$install; UninstallString='"' + $install + '\Uninstall.exe"' }
 }
 function Test-Path {
     param($LiteralPath)
@@ -73,7 +73,7 @@ foreach ($case in 'valid','unregistered','bad-link','wrong-process','no-repo') {
 }
 $baseline = (Get-ChildItem (Join-Path $out 'valid') -Filter 'Running*.json').FullName
 $cases = @{
-    repaired=''; damaged='OverlayIntegrity'; changed='SamplePreserved'
+    'wrong-build'='MatchingBaseline'; repaired=''; damaged='OverlayIntegrity'; changed='SamplePreserved'
     removed=''; residual='ManagedFiles'; 'wrong-root'='MatchingBaseline'
     'no-baseline'='MatchingBaseline'; 'shortcut-remains'='DesktopRemoved'
     'process-remains'='ProcessesStopped'
@@ -82,6 +82,12 @@ foreach ($case in $cases.Keys) {
     $dir = Join-Path $out $case
     $step = if ($case -in 'repaired','damaged','changed') { 'Repaired' } else { 'Removed' }
     $options = @{Step=$step; Reports=$dir; PreserveFile=$sample; Installation=$install; Baseline=$baseline}
+    if ($case -eq 'wrong-build') {
+        $options.Baseline = Join-Path $out 'old.json'
+        $old = Get-Content -LiteralPath $baseline -Raw | ConvertFrom-Json
+        $old.build = 'phase8-final'
+        $old | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $options.Baseline
+    }
     if ($case -eq 'wrong-root') { $options.Installation = 'D:\Different' }
     if ($case -eq 'no-baseline') { $options.Remove('Baseline') }
     if ($case -eq 'changed') { Set-Content -LiteralPath $sample 'changed' }

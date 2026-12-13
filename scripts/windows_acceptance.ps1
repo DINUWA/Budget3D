@@ -54,9 +54,9 @@ if ($Step -eq 'Before') {
     }
 }
 if ($Step -in 'Before','Package') {
-    Test-StudioCondition 'Phase8Installer' {
+    Test-StudioCondition 'Phase13Installer' {
         (Get-FileHash -LiteralPath (Join-Path $Stage 'Budget3D-Preview.exe') -Algorithm SHA256).Hash -eq
-            '164898A0CCF2B21E958D0F7C340E361D5BD8C0E78934D5E9B1325B2E8B1D5D76'
+            '2D0285C6393974FF2CD212AEBC769E880A4182175E081ECF11FB02D5618CB57C'
     }
     Test-StudioCondition 'RuntimeArchive' {
         $file = Get-Item -LiteralPath (Join-Path $Stage 'Studio.7z')
@@ -75,6 +75,8 @@ if ($Step -in 'Before','Package') {
     $root = $registration.InstallLocation
     Test-StudioCondition 'WindowsApps' {
         ($registration.DisplayName -eq 'Budget3D Studio Preview' -and
+         $registration.DisplayVersion -eq '0.1.0 Preview' -and
+         $registration.EstimatedSize -gt 0 -and
          $root -match '^[A-Za-z]:\\' -and
          $registration.UninstallString -eq ('"' + $root + '\Uninstall.exe"'))
     }
@@ -99,7 +101,7 @@ if ($Step -in 'Before','Package') {
         }
         Test-StudioCondition 'BackendHealth' {
             if (!$checks.PackagedBackend) { return $false }
-            $h = Invoke-RestMethod -Uri 'http://127.0.0.1:8643/api/health' -TimeoutSec 60 -MaximumRedirection 0
+            $h = Invoke-RestMethod -Uri 'http://127.0.0.1:8643/api/health' -TimeoutSec 180 -MaximumRedirection 0
             ($h.ok -eq $true -and $h.repo_ok -eq $true)
         }
     }
@@ -115,7 +117,7 @@ if ($Step -in 'Running','Repaired','Removed') {
         }
         Test-StudioCondition 'MatchingBaseline' {
             ($previous.passed -is [bool] -and $previous.passed -and
-             $previous.step -eq 'Running' -and $previous.build -eq 'phase8-final' -and
+             $previous.step -eq 'Running' -and $previous.build -eq 'phase13-preview' -and
              $locationHash -and $previous.locationHash -eq $locationHash)
         }
     }
@@ -154,7 +156,7 @@ if ($Step -in 'Running','Repaired','Removed') {
 }
 $failed = @($checks.Keys | Where-Object { !$checks[$_] })
 $result = [pscustomobject]@{
-    build = 'phase8-final'
+    build = 'phase13-preview'
     step = $Step
     locationHash = $locationHash
     sampleHash = $sampleHash

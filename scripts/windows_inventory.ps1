@@ -2,14 +2,14 @@
 param([Parameter(Mandatory)][string]$Root, [switch]$Removed)
 $ErrorActionPreference = 'Stop'
 $list = Join-Path $PSScriptRoot 'files.txt'
-$overlay = Join-Path $PSScriptRoot 'phase8_overlay.json'
+$overlay = Join-Path $PSScriptRoot 'phase13_overlay.json'
 if ((Get-FileHash -LiteralPath $list -Algorithm SHA256).Hash -ne
-    '44186B5D78C72B39D98A8D0E353DA86A9733C2F5085BC0D78EC03CFE5D2F5636') {
-    throw 'Wrong Phase 8 file list.'
+    'BCB54E4AF7B1BDC3D96569D6E0E73FAD2E260027ECCE3910D0824D406D56F5AA') {
+    throw 'Wrong Phase 13 file list.'
 }
 if ((Get-FileHash -LiteralPath $overlay -Algorithm SHA256).Hash -ne
-    '8A5A8A8A890121D3E019E0B5602561AD89FF06B475C8164E28D79F3FC446A25E') {
-    throw 'Wrong Phase 8 overlay manifest.'
+    'A2E16F93F369D30C7691D636918BC1DD86DB85C27DCCE86D4649AE04AC65B323') {
+    throw 'Wrong Phase 13 overlay manifest.'
 }
 if (!('StudioFileAudit' -as [type])) {
     Add-Type -TypeDefinition @"
@@ -51,6 +51,6 @@ if (!$Removed) {
 }
 [pscustomobject]@{
     managedFilesPresent = $present
-    managedFilesExpected = if ($Removed) { 0 } else { 91676 }
+    managedFilesExpected = if ($Removed) { 0 } else { 91677 }
     changedOverlayFiles = if ($Removed) { $null } else { $changed }
 }

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import unittest
 
-from review_gpu_trials import PHASE8_BACKEND, classify, main, review
+from review_gpu_trials import PHASE13_BACKEND, classify, main, review
 from gpu_trial import digest
 
 
@@ -73,7 +73,11 @@ class TestReview(unittest.TestCase):
                 return review(path, "gtx", verify=True)["result"]
 
             self.assertEqual(result(), "unexpected_backend")
-            data["backend_sha256"] = PHASE8_BACKEND
+            data["backend_sha256"] = dict(PHASE13_BACKEND, **{
+                "pipeline.py": "22e7938bca795eab1bcefce05a0755cc03bdb9ac28c754f7bdee91f0c510b094"
+            })
+            self.assertEqual(result(), "unexpected_backend")
+            data["backend_sha256"] = PHASE13_BACKEND
             self.assertEqual(result(), "missing_ply")
             header = ("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\n"
                       "property float y\nproperty float z\nend_header\n")
@@ -97,7 +101,7 @@ class TestReview(unittest.TestCase):
                 ply.parent.mkdir(parents=True)
                 ply.write_text("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\n"
                                "property float y\nproperty float z\nend_header\n1 2 3\n")
-                data = dict(trial(target), vertices=1, backend_sha256=PHASE8_BACKEND,
+                data = dict(trial(target), vertices=1, backend_sha256=PHASE13_BACKEND,
                             ply_sha256=digest(ply))
                 path = root / target / "gpu.json"
                 path.write_text(json.dumps(data))

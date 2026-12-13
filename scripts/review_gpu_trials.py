@@ -7,10 +7,10 @@ import re
 import sys
 
 
-PHASE8_BACKEND = {
-    "gpu.py": "f8c9442f936c7191b7c2cf59f898a80af26960a20144f3546388e86db83b7288",
-    "runtime_policy.py": "89eaa703466aeba0dcf31563f4dd52b4fb44a5d0442b93bf6701ad944248ec7a",
-    "pipeline.py": "22e7938bca795eab1bcefce05a0755cc03bdb9ac28c754f7bdee91f0c510b094",
+PHASE13_BACKEND = {
+    "gpu.py": "528583005a162e96ea28c62eae61db2012c530e4b05a2c792e6756e5a9bf42ae",
+    "runtime_policy.py": "e6544940c5f5a0c6c532dfd3bbc2da8827e7dd49c4d6e9d8376e791dac1d6826",
+    "pipeline.py": "4f2ccec0a0ef9ec12e23cf33180fbe1e88d0d4bc8eeb2d6a443e290dc453027b",
 }
 
 
@@ -50,7 +50,7 @@ def classify(report, target):
 
 
 def verify_output(report, folder):
-    if report.get("backend_sha256") != PHASE8_BACKEND:
+    if report.get("backend_sha256") != PHASE13_BACKEND:
         return "unexpected_backend"
     # Isolated Python (-I) omits the kit directory from its import path.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -94,7 +94,7 @@ def main(argv=None):
     parser.add_argument("--radeon", type=Path, help="Radeon gpu.json")
     parser.add_argument("--output", type=Path, help="New summary JSON file")
     parser.add_argument("--verify-outputs", action="store_true",
-                        help="Require Phase 8 backend hashes and recheck each local outputs/trial.ply")
+                        help="Require Phase 13 backend hashes and recheck each local outputs/trial.ply")
     args = parser.parse_args(argv)
     results = {key: review(getattr(args, key), key, args.verify_outputs) for key in ("gtx", "radeon")}
     passed = all(row["result"] == "passed" for row in results.values())
