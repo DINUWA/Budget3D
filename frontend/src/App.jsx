@@ -471,6 +471,17 @@ export default function App() {
       />
 
       <SettingsModal
+        onSetup={(tab, modelId) => {
+          if (modelId === "trellis2") {
+            setCategory("mesh");
+            setLastMeshEngine("trellis2");
+            setParams(p => ({ ...p, engine: "trellis2" }));
+          } else if (modelId) {
+            setCategory("gsplat");
+            setParams(p => ({ ...p, engine: "budget3d", quality: gpu.recommended_preset }));
+          }
+          setShowSystemModal(Boolean(tab));
+        }}
         open={showSystemModal}
         onClose={() => setShowSystemModal(false)}
         backend={backend}

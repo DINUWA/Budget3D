@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { pauseModelInstall, cancelModelInstall, installModel, listModels, uninstallModel } from "../api.js";
 import { SUPPORTED_LANGUAGES, useLanguage } from "../i18n.jsx";
+import FirstRun, { needsSetup, setupLabel } from "./FirstRun.jsx";
 import GpuCheck from "./GpuCheck.jsx";
 import { RefreshIcon } from "./Icons.jsx";
 
@@ -18,9 +19,12 @@ export default function SettingsModal({
   gpu,
   isGenerating,
   onModelsChanged,
+  onSetup,
 }) {
   const { lang, setLang, t } = useLanguage();
   const [tab, setTab] = useState("general"); // general | models
+  const [setup, setSetup] = useState(needsSetup);
+  const [suggested, setSuggested] = useState(null);
   const [models, setModels] = useState([]);
   const [pendingAMD, setPendingAMD] = useState(null);
   const [pendingFolder, setPendingFolder] = useState("");
@@ -41,11 +45,11 @@ export default function SettingsModal({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open && !setup) return;
     setActionError("");
     setConfirmUninstallId(null);
     refreshModels();
-  }, [open, refreshModels]);
+  }, [open, setup, refreshModels]);
 
   const hasActiveTask = models.some(
     (m) => m.task && (m.task.status === "downloading" || m.task.status === "installing")
@@ -75,6 +79,15 @@ export default function SettingsModal({
     };
   }, [open, hasActiveTask, onModelsChanged]);
 
+  if (setup) {
+    return <FirstRun backend={backend} gpu={gpu} models={models} onRetry={onModelsChanged}
+      onFinish={(destination, modelId) => {
+        setSetup(false);
+        setSuggested(modelId);
+        setTab(destination || "general");
+        onSetup(destination, modelId);
+      }} />;
+  }
   if (!open) return null;
 
   async function changeFolder(reset) {
@@ -187,6 +200,8 @@ export default function SettingsModal({
                       : gpu ? "No usable GPU runtime" : "Checking..."}
                   </span>
                 </div>
+                <button className="btn-ghost" disabled={isGenerating || hasActiveTask}
+                  onClick={() => setSetup(true)}>{setupLabel(lang)}</button>
                 <GpuCheck busy={isGenerating} />
                 {gpu?.adapters?.map((adapter, index) => (
                   <div className="prop-row" key={index}>
@@ -306,7 +321,7 @@ export default function SettingsModal({
                 </div>
               )}
               <div className="model-list">
-                {models.map((m) => {
+                {[...models].sort((a, b) => Number(b.id === suggested) - Number(a.id === suggested)).map((m) => {
                   const busy =
                     m.task && (m.task.status === "downloading" || m.task.status === "installing");
                   const pct = Math.round((m.task?.progress || 0) * 100);
