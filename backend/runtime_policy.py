@@ -7,6 +7,9 @@ import subprocess
 import sys
 
 
+CUDA_LOW_MIN_GIB = 5.5
+
+
 def probe():
     import torch
 
@@ -68,13 +71,13 @@ def engine_plans(info):
         amd = any(row["vendor"] == "AMD" for row in info.get("adapters", []))
         reason = ("No working CUDA or ROCm runtime. AMD needs a compatible ROCm environment."
                   if amd else "No working GPU runtime. Check the driver and PyTorch build.")
-    elif not native and memory < 7.5:
+    elif kind != 'CUDA' and memory < 7.5:
         reason = "FP32 compatibility mode needs an 8 GB class GPU in this build."
-    elif memory < 6.5:
-        reason = "Idol needs at least 6.5 GiB of VRAM with the current presets."
+    elif memory < CUDA_LOW_MIN_GIB:
+        reason = "Idol Low requires a 6 GB class CUDA GPU or larger."
     idol = dict(enabled=not reason, reason=reason, sequential=sequential,
                 precision=("bf16" if native else "fp32") if active else None,
-                experimental=active and (external or not native))
+                experimental=active and (external or not native or memory < 6.5))
     mesh_reason = ""
     if not active or external or kind != "CUDA":
         mesh_reason = "This mesh worker requires the bundled NVIDIA CUDA runtime."

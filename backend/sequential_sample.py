@@ -8,6 +8,41 @@ import sys
 import storage_paths as storage
 
 
+def prepare_inputs(pre, path, native, torch, report):
+    """Keep only the active image network on the GPU."""
+    import numpy as np
+    from PIL import Image
+    from tensordict import TensorDict
+
+    with torch.no_grad(), Image.open(path) as image:
+        prepared = pre.pre(image, background_remover=pre.birefnet.half().to("cuda"),
+                           image_size=1024, crop_margin=pre.margin)
+        del pre.birefnet
+        report("Background removal")
+        pixels = torch.from_numpy(np.array(prepared)).permute(2, 0, 1).float().div(255)[None].to("cuda")
+        encoder = pre.encoder
+        encoder.device = pixels.device
+        if not native:
+            encoder.dinov3.float()
+        encoder.dinov3.to("cuda")
+        vision = encoder._dinov3_tokens(pixels)
+        del encoder.dinov3
+        report("DINOv3")
+        vae = encoder.flux2_vae
+        if not native:
+            vae.float()
+            # The upstream encoder passes BF16 pixels even when the VAE is FP32.
+            encode = vae.encode
+            vae.encode = lambda value: encode(value.float())
+        vae.to("cuda")
+        try:
+            texture = encoder._flux2_tokens(pixels)
+        finally:
+            if not native:
+                del vae.encode
+        return prepared, TensorDict({"feature1": vision, "feature2": texture}, batch_size=1)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ("image", "out", "ckpt", "precision"):
@@ -17,9 +52,24 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--lora")
     parser.add_argument("--turbo", action="store_true")
+    parser.add_argument("--vram-limit-mib", type=int, help="Optional PyTorch allocator ceiling for testing")
     args = parser.parse_args()
     sys.path.insert(0, str(Path.cwd()))
     import torch
+    if args.vram_limit_mib:
+        total = torch.cuda.get_device_properties(0).total_memory
+        torch.cuda.set_per_process_memory_fraction(min(1.0, args.vram_limit_mib * 2**20 / total))
+    peaks = []
+
+    def report(stage):
+        torch.cuda.synchronize()
+        peaks.append(torch.cuda.max_memory_allocated() / 2**20)
+        print(f"{stage}: peak {peaks[-1]:.1f} MiB allocated, "
+              f"{torch.cuda.max_memory_reserved() / 2**20:.1f} MiB reserved", flush=True)
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+
     weights = storage.IDOL
     managed = (weights / "idol/config.json").is_file()
     if managed:
@@ -33,25 +83,9 @@ def main():
     native = args.precision == "bf16"
     print("Preprocessing", args.precision)
     pre = ImagePreprocessor(base, "cpu", args.mode)
-    pre.dev = "cuda"
-    pre.birefnet = pre.birefnet.half().to("cuda")
-    encoder = pre.encoder
-    encoder.device = torch.device("cuda")
-    if not native:
-        encoder.dinov3.float()
-        vae = encoder.flux2_vae.float()
-        # The upstream encoder feeds BF16 pixels. Match the FP32 VAE at its boundary.
-        encode = vae.encode
-        vae.encode = lambda pixels: encode(pixels.float())
-    encoder.dinov3.to("cuda")
-    encoder.flux2_vae.to("cuda")
-    prepared, cond = pre(args.image)
-    if not native:
-        del vae.encode
-        del encode, vae
-    del encoder, pre
-    gc.collect()
-    torch.cuda.empty_cache()
+    prepared, cond = prepare_inputs(pre, args.image, native, torch, report)
+    del pre
+    report("VAE")
 
     model, _ = load.load_budget3d(args.ckpt, turbo=args.turbo, lora=args.lora,
                                   device="cuda", weights_dir=base)
@@ -64,13 +98,13 @@ def main():
     if not torch.isfinite(latent).all().item():
         raise ValueError("Non-finite latent in compatibility mode")
     del model, cond
-    gc.collect()
-    torch.cuda.empty_cache()
+    report("Sampling")
     print("Decoding", layout)
     dec, gs, cfg = load.load_decoders(base, "cuda")
     load.decode_gaussians(latent, dec, gs, cfg).save_ply(args.out)
     prepared.save(str(Path(args.out).with_suffix("")) + "_input.png")
-    print("Peak allocated MiB", torch.cuda.max_memory_allocated() // 2**20)
+    report("Decoding")
+    print("Peak allocated MiB", max(peaks))
 
 
 if __name__ == "__main__":

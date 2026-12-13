@@ -12,7 +12,7 @@ from __future__ import annotations
 from functools import lru_cache
 import sys
 import subprocess
-from runtime_policy import engine_plans, select_runtime
+from runtime_policy import CUDA_LOW_MIN_GIB, engine_plans, select_runtime
 import json
 
 PRESETS = {
@@ -21,7 +21,7 @@ PRESETS = {
         "model": "turbo",
         "steps": 5,
         "budget": 0.40,
-        "min_vram_gb": 6.5,
+        "min_vram_gb": CUDA_LOW_MIN_GIB,
         "description": "Budget3D-Idol-Turbo (5 steps) @ 40% tokens - fastest",
     },
     "medium": {

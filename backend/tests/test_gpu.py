@@ -58,7 +58,7 @@ class GpuTests(unittest.TestCase):
     def test_api_routes_legacy_gpu(self):
         from tempfile import TemporaryDirectory
         client = TestClient(app.app)
-        g = dict(available=True, runtime="CUDA", native_bf16=False, vram_gb=8)
+        g = dict(available=True, runtime="CUDA", native_bf16=False, vram_gb=5.9)
         with TemporaryDirectory() as tmp, patch.object(gpu, "gpu_info", return_value=g), \
                 patch.object(app, "UPLOADS_DIR", Path(tmp)), patch.object(app, "JOBS", {}), \
                 patch.object(app.pipeline_mod, "start_job") as start:
@@ -99,3 +99,15 @@ class GpuTests(unittest.TestCase):
                 patch.object(policy.subprocess, "run") as run:
             self.assertEqual(policy.select_runtime(), ({"runtime": "CUDA"}, None))
             run.assert_not_called()
+
+    def test_six_gb_cuda_low_only(self):
+        from runtime_policy import engine_plans
+        for native in (True, False):
+            g = dict(available=True, runtime="CUDA", native_bf16=native, vram_gb=5.9)
+            plan = engine_plans(g)["budget3d"]
+            self.assertTrue(plan["enabled"] and plan["experimental"] and plan["sequential"])
+            self.assertFalse(engine_plans(dict(g, vram_gb=4))["budget3d"]["enabled"])
+            self.assertFalse(engine_plans(dict(g, runtime="ROCm"))["budget3d"]["enabled"])
+        self.assertEqual(gpu.recommend_preset(5.9), "low")
+        self.assertFalse(gpu.can_run(5.9, "medium"))
+        self.assertIsNone(gpu.recommend_preset(4))
