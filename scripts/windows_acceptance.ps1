@@ -1,12 +1,29 @@
 # Windows PowerShell 5.1 or later. No changes to Studio, shortcuts or registry.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Package','Before','Running')][string]$Step,
-    [string]$Stage = $PSScriptRoot,
-    [string]$Reports = (Join-Path $PSScriptRoot 'Reports')
+    [Parameter(Mandatory)][ValidateSet('Package','Before','Running','Repaired','Removed')][string]$Step,
+    [string]$Baseline,
+    [string]$Installation,
+    [string]$PreserveFile,
+    [string]$Stage,
+    [string]$Reports
 )
 $ErrorActionPreference = 'Stop'
+if (!$Stage) { $Stage = $PSScriptRoot }
+if (!$Reports) { $Reports = Join-Path $PSScriptRoot 'Reports' }
 $checks = [ordered]@{}
+$root = $null
+$inventory = $null
+$locationHash = $null
+$sampleHash = $null
+$previous = $null
+function Get-LocationDigest([string]$Folder) {
+    $normal = [IO.Path]::GetFullPath($Folder).TrimEnd('\').ToUpperInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($normal))).Replace('-','')
+    } finally { $sha.Dispose() }
+}
 function Test-StudioCondition([string]$Name, [scriptblock]$Probe) {
     try {
         $value = & $Probe
@@ -36,7 +53,7 @@ if ($Step -eq 'Before') {
         !(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs\Budget3D Studio Preview\Budget3D Studio.exe'))
     }
 }
-if ($Step -ne 'Running') {
+if ($Step -in 'Before','Package') {
     Test-StudioCondition 'Phase8Installer' {
         (Get-FileHash -LiteralPath (Join-Path $Stage 'Budget3D-Preview.exe') -Algorithm SHA256).Hash -eq
             '164898A0CCF2B21E958D0F7C340E361D5BD8C0E78934D5E9B1325B2E8B1D5D76'
@@ -46,6 +63,12 @@ if ($Step -ne 'Running') {
         ($file.Length -eq 8430717812 -and
          (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -eq
             '73CAD29DDFBB9D63C4ADDA008E4D99B252B84940C4D082719DF32F35A81F34BC')
+    }
+} elseif ($Step -eq 'Removed') {
+    $root = $Installation
+    Test-StudioCondition 'RegistrationRemoved' { !(Test-Path -LiteralPath $key) }
+    foreach ($entry in $links.GetEnumerator()) {
+        Test-StudioCondition ($entry.Key + 'Removed') { !(Test-Path -LiteralPath $entry.Value) }
     }
 } else {
     $registration = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
@@ -81,9 +104,61 @@ if ($Step -ne 'Running') {
         }
     }
 }
+if ($Step -in 'Running','Repaired','Removed') {
+    $removed = $Step -eq 'Removed'
+    Test-StudioCondition 'InstallationPath' { $root -match '^[A-Za-z]:\\' }
+    if ($checks.InstallationPath) { $locationHash = Get-LocationDigest $root }
+    if ($Step -ne 'Running') {
+        if ($Baseline) {
+            try { $previous = Get-Content -LiteralPath $Baseline -Raw | ConvertFrom-Json }
+            catch { $previous = $null }
+        }
+        Test-StudioCondition 'MatchingBaseline' {
+            ($previous.passed -is [bool] -and $previous.passed -and
+             $previous.step -eq 'Running' -and $previous.build -eq 'phase8-final' -and
+             $locationHash -and $previous.locationHash -eq $locationHash)
+        }
+    }
+    if ($PreserveFile -or $previous.sampleHash) {
+        try {
+            $stream = [IO.File]::OpenRead($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PreserveFile))
+            try {
+                $sha = [Security.Cryptography.SHA256]::Create()
+                try { $sampleHash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
+                finally { $sha.Dispose() }
+            } finally { $stream.Dispose() }
+        }
+        catch { $sampleHash = $null }
+        Test-StudioCondition 'SamplePreserved' {
+            ($sampleHash -and ($Step -eq 'Running' -or $previous.sampleHash -eq $sampleHash))
+        }
+    }
+    if ($checks.InstallationPath -and ($Step -eq 'Running' -or $checks.MatchingBaseline)) {
+        try { $inventory = & "$PSScriptRoot/windows_inventory.ps1" -Root $root -Removed:$removed }
+        catch { $inventory = $null }
+        Test-StudioCondition 'ManagedFiles' {
+            ($null -ne $inventory -and $inventory.managedFilesPresent -eq $inventory.managedFilesExpected)
+        }
+        if ($removed) {
+            Test-StudioCondition 'UninstallerRemoved' {
+                !(Test-Path -LiteralPath (Join-Path $root 'Uninstall.exe'))
+            }
+            Test-StudioCondition 'ProcessesStopped' {
+                $paths = @((Join-Path $root 'Budget3D Studio.exe'), (Join-Path $root 'resources\studio\python\python.exe'))
+                @(Get-Process | Where-Object { $_.Path -in $paths }).Count -eq 0
+            }
+        } else {
+            Test-StudioCondition 'OverlayIntegrity' { $inventory.changedOverlayFiles -eq 0 }
+        }
+    }
+}
 $failed = @($checks.Keys | Where-Object { !$checks[$_] })
 $result = [pscustomobject]@{
+    build = 'phase8-final'
     step = $Step
+    locationHash = $locationHash
+    sampleHash = $sampleHash
+    inventory = $inventory
     utc = [DateTime]::UtcNow.ToString('o')
     passed = ($failed.Count -eq 0)
     checks = $checks

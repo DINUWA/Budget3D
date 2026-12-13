@@ -1,49 +1,83 @@
 # Phase 9 · Windows 11 acceptance kit
 
-This first milestone checks the unsigned Phase 8 final preview. Extract the
-kit to a writable folder beside Budget3D-Preview.exe and Studio.7z. Open
-64-bit Windows PowerShell there. No separate Python or Node install is needed.
-The checks write local JSON reports only. They never install or remove Studio.
+Use a disposable Windows 11 x64 machine and a standard user account. Keep the
+unsigned Phase 8 final preview internal. Extract Budget3D-Windows-Test.zip to
+a writable folder outside the installation. Keep the two original setup files
+together. Open 64-bit Windows PowerShell 5.1 or later in the extracted kit.
+The checks write local JSON reports. Setup, repair, launch and removal are
+manual actions. No separate Python or Node installation is needed.
 
-## Check the download
+## Verify the download and test account
 
-    .\windows_acceptance.ps1 -Step Package
+    $stage = 'D:\Setup'
+    .\windows_acceptance.ps1 -Step Package -Stage $stage
+    .\windows_acceptance.ps1 -Step Before -Stage $stage
 
-This checks both files against the hashes of the Phase 8 final pair. Use
--Stage 'D:\Folder containing setup' if the files are elsewhere. A different
-build needs its own trusted hashes. A match does not establish a trusted
-publisher signature. Keep the preview internal.
+Replace D:\Setup with the folder containing Budget3D-Preview.exe and Studio.7z.
+Both checks compare SHA-256 against the Phase 8 final pair. Publisher signing
+is separate. Before also checks Windows, CPU architecture, the current user's
+Apps registration, default executable and both shortcuts. Stop if it fails.
+Use a fresh machine instead of deleting a previous installation. A pass cannot
+detect every unregistered custom location or prove the OS is new.
 
-## Check a fresh test machine
+## Install and capture a baseline
 
-    .\windows_acceptance.ps1 -Step Before
+Run Setup from the verified folder. Choose a short, empty, writable location.
+Launch Studio from the desktop shortcut and wait for the backend. In the same
+PowerShell session, read the registered path and create a disposable sample
+with a unique name. Keep the kit, reports and sample in place for the trial.
 
-This also checks Windows version, x64 CPU, the current user's uninstall
-registration, default app executable and desktop and Start menu shortcuts.
-Existing items fail the preflight. Use a disposable clean Windows 11 machine
-for this trial. A pass cannot prove a fresh OS or detect every unregistered
-custom directory. Do not delete an existing installation for this test.
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Budget3DStudioPreview'
+    $folder = Get-ItemPropertyValue -LiteralPath $key -Name InstallLocation
+    $sample = Join-Path $folder ("trial-" + [guid]::NewGuid() + ".txt")
+    New-Item -Path $sample -ItemType File -Value 'preserve this sample'
+    $reports = Join-Path $PWD ([guid]::NewGuid().ToString())
+    $trial = @{ Reports = $reports; PreserveFile = $sample }
+    .\windows_acceptance.ps1 -Step Running @trial
+    $baseline = (Get-ChildItem -LiteralPath $reports -Filter 'Running-*.json').FullName
 
-## After setup
+Continue only after a pass. Running checks the registration, shortcut targets,
+window and Python listener on port 8643. Only the packaged interpreter should
+serve the local health request. Inventory checks all 91,676 managed paths for
+file presence and verifies SHA-256 for the 23 overlay files. It does not hash
+every installed runtime file. The optional PreserveFile check compares sample
+content. Use the same sample on all three steps or omit it throughout.
 
-Install through the wizard, start Studio from a shortcut and wait for its
-backend to come online. Run the following in the same Windows account.
+## Repair and remove
 
-    .\windows_acceptance.ps1 -Step Running
+Close Studio, rerun the verified installer for repair, then launch Studio
+from the Start menu and wait for the backend. Verify the repaired state.
 
-This verifies the current user's Windows Apps registration, key files, both
-shortcut targets, the Studio window and the Python process listening locally
-on port 8643. It queries health only when that process matches the packaged
-interpreter. Close Studio, rerun Setup for repair, reopen and repeat Running.
+    .\windows_acceptance.ps1 -Step Repaired -Baseline $baseline @trial
 
-Each run saves a unique JSON in Reports. A failed check throws after writing
-the report. Review failed names in the checks object. Reports exclude paths
-to the user's installation, model folder, images and account details. No
-reports are sent anywhere. Use -Reports to choose a different output folder.
+Close Studio again. Uninstall Budget3D Studio Preview from Windows Settings
+under Apps. Wait for removal to finish, then check the original location.
 
-## Scope
+    .\windows_acceptance.ps1 -Step Removed -Installation $folder -Baseline $baseline @trial
 
-The Running checks have simulated integration tests in
-scripts/test_windows_acceptance.ps1. Physical clean-machine sign-off,
-post-uninstall verification, GPU generation, signing and distribution
-approval remain separate. This kit does not change the Phase 8 installer.
+Both checks require a successful Running report for the same build and path.
+They assess the resulting state. Record the actual wizard actions separately.
+Removed requires zero listed files, no uninstaller, no app or backend processes
+from that location, no registration and no shortcuts. Empty directories, the
+installation marker and user data can remain. Check the sample before manually
+discarding it. Model weights stay under the in-app model manager.
+
+Each run writes a unique report. A failed check throws after saving the report.
+Review false entries in checks. Missing or mismatched kit manifests can cause
+ManagedFiles to fail. Reports include path and sample digests, counts and check
+results. They omit raw paths, sample contents and account names. Nothing is
+uploaded.
+
+## Build and test the kit
+
+From the repository root in PowerShell 7 on Windows, use the Phase 8 build
+inputs and a fresh destination. The ZIP excludes the installer and runtime.
+
+    $payload = (Get-Item .\releases\phase7\Release\update-*\payload).FullName
+    .\scripts\package_windows_acceptance.ps1 -Manifest .\releases\phase8\final-build\files.txt -Overlay $payload -Destination .\releases\phase9\Final
+    .\scripts\test_windows_acceptance.ps1
+
+The simulated tests cover registration, shortcut targets, process ownership,
+health, baseline matching, damage, sample changes and removal failures.
+A clean-machine trial with the original installer, GPU generation trials and
+release signing remain separate requirements for public distribution.
