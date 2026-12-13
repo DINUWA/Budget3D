@@ -55,9 +55,15 @@ def main():
     parser.add_argument("--turbo", action="store_true")
     parser.add_argument("--vram-limit-mib", type=int, help="Optional PyTorch allocator ceiling for testing")
     parser.add_argument("--cpu-encoder", action="store_true")
+    parser.add_argument("--hip-index", type=int)
     args = parser.parse_args()
     sys.path.insert(0, str(Path.cwd()))
     import torch
+    if args.hip_index is not None:
+        if not torch.version.hip:
+            raise RuntimeError("The selected Radeon runtime did not load HIP.")
+        torch.cuda.set_device(args.hip_index)
+        os.environ["ATTN_BACKEND"] = "sdpa"
     if args.vram_limit_mib:
         total = torch.cuda.get_device_properties(0).total_memory
         torch.cuda.set_per_process_memory_fraction(min(1.0, args.vram_limit_mib * 2**20 / total))

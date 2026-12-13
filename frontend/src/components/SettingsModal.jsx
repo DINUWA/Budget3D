@@ -21,6 +21,7 @@ export default function SettingsModal({
   const { lang, setLang, t } = useLanguage();
   const [tab, setTab] = useState("general"); // general | models
   const [models, setModels] = useState([]);
+  const [pendingAMD, setPendingAMD] = useState(null);
   const [pendingFolder, setPendingFolder] = useState("");
   const [loading, setLoading] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -191,6 +192,28 @@ export default function SettingsModal({
                     <span className="prop-val">{adapter.name}{adapter.driver && ` / Driver ${adapter.driver}`}</span>
                   </div>
                 ))}
+                {gpu?.amd && (gpu.amd.configured || gpu.adapters?.some(a => a.vendor === "AMD")) && (
+                  <div className="prop-row">
+                    <span className="prop-key">AMD ROCm</span>
+                    <div className="prop-val" style={{ whiteSpace: "normal", maxWidth: "64%" }}>
+                      {gpu.runtime === "ROCm" ? "Experimental / Idol and Turbo only"
+                        : gpu.amd.configured ? (gpu.amd.preferred || !gpu.available
+                          ? "GPU check failed. Check AMD driver and runtime." : "Configured / inactive")
+                        : gpu.amd.eligible ? "Run Setup to install ROCm 7.2.1"
+                        : "Adapter outside the ROCm 7.2.1 installer list"}
+                      {gpu.amd.configured && window.budget3d?.preferAMD && (
+                        <label style={{ display: "block" }}>
+                          <input type="checkbox" checked={pendingAMD ?? gpu.amd.preferred}
+                            onChange={async e => {
+                              try { setPendingAMD(await window.budget3d.preferAMD(e.target.checked)); }
+                              catch (err) { window.alert(err.message); }
+                            }} />
+                          Prefer AMD after restart (disables CUDA mesh tools while active)
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                )}
                 {gpu?.available && (
                   <div className="prop-row">
                     <span className="prop-key">{gpu.capability ? `Compute capability ${gpu.capability}` : gpu.runtime}</span>

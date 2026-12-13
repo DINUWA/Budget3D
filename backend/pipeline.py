@@ -178,7 +178,9 @@ def _run(job: Job):
                 cmd += ["--lora", str(WEIGHTS_DIR / "idol_turbo_lora.safetensors")]
         if params.get("sequential"):
             from runtime_policy import select_runtime
-            _, interpreter = select_runtime()
+            active, interpreter = select_runtime()
+            if active and active["runtime"] == "ROCm":
+                cmd.extend(["--hip-index", str(active["device_index"])])
             cmd[0] = interpreter or cmd[0]
             cmd[3] = str(Path(__file__).with_name("sequential_sample.py"))
             cmd += ["--precision", params["precision"]]

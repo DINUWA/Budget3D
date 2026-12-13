@@ -13,14 +13,39 @@ CUDA_LOW_MIN_GIB = 3.5
 def probe():
     import torch
 
+    if not torch.cuda.is_available():
+        return None
+    if not torch.version.hip:
+        return probe_device(torch, 0)
+    # A hybrid AMD system may enumerate the integrated GPU first.
+    candidates = []
+    for index in range(torch.cuda.device_count()):
+        try:
+            result = probe_device(torch, index)
+            if result and result["vram_gb"] >= 7.5:
+                candidates.append(result)
+        except Exception:
+            continue
+    return max(candidates, key=lambda row: row["vram_gb"], default=None)
+
+
+def probe_device(torch, index):
     kind = "ROCm" if torch.version.hip else "CUDA" if torch.version.cuda else None
     if not kind or not torch.cuda.is_available():
         return None
-    props = torch.cuda.get_device_properties(0)
+    props = torch.cuda.get_device_properties(index)
     # Check actual matrix operations. Some older cards enumerate but lack kernels.
-    x = torch.ones((16, 16), device="cuda:0")
+    x = torch.ones((16, 16), device=f"cuda:{index}")
     if (x @ x)[0, 0].item() != 16:
         return None
+    if kind == "ROCm":
+        # Idol uses SDPA and half-precision background removal.
+        import torch.nn.functional as F
+        q = x.view(1, 1, 16, 16)
+        if not torch.isfinite(F.scaled_dot_product_attention(q, q, q)).all().item():
+            return None
+        if F.conv2d(q.half(), q.half()).item() != 256:
+            return None
     bf16 = False
     if kind == "CUDA" and props.major >= 8:
         try:
@@ -28,7 +53,7 @@ def probe():
             bf16 = (b @ b)[0, 0].item() == 16
         except RuntimeError:
             pass
-    return dict(name=props.name, vram_gb=round(props.total_memory / 1024**3, 1),
+    return dict(device_index=index, name=props.name, vram_gb=round(props.total_memory / 1024**3, 1),
                 capability=f"{props.major}.{props.minor}" if kind == "CUDA" else None,
                 cuda_version=torch.version.cuda, hip_version=torch.version.hip,
                 runtime=kind, native_bf16=bf16)
@@ -36,19 +61,26 @@ def probe():
 
 @lru_cache(maxsize=1)
 def select_runtime():
-    try:
-        active = probe()
-        if active:
-            return active, None
-    except Exception:
-        pass
-    for kind in ("CUDA", "ROCM"):
+    from amd_setup import managed_python
+    prefer_amd = os.environ.get("BUDGET3D_PREFER_ROCM") == "1"
+    order = ("ROCM", "builtin", "CUDA") if prefer_amd else ("builtin", "CUDA", "ROCM")
+    for kind in order:
+        if kind == "builtin":
+            try:
+                active = probe()
+                if active:
+                    return active, None
+            except Exception:
+                pass
+            continue
         path = os.environ.get(f"BUDGET3D_{kind}_PYTHON")
+        if kind == "ROCM" and not path:
+            path = managed_python()
         if not path or not Path(path).is_absolute() or not Path(path).is_file():
             continue
         try:
             proc = subprocess.run([path, "-I", "-B", str(Path(__file__).resolve())],
-                                  capture_output=True, timeout=60, check=True,
+                                  capture_output=True, timeout=180, check=True,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             result = json.loads(proc.stdout)
             if result and result["runtime"].upper() == kind:
@@ -76,7 +108,7 @@ def engine_plans(info):
     elif memory < CUDA_LOW_MIN_GIB:
         reason = "Idol Low requires a 4 GB class CUDA GPU or larger."
     idol = dict(enabled=not reason, reason=reason, sequential=sequential,
-                cpu_encoder=not reason and memory < 5.5,
+                cpu_encoder=not reason and (memory < 5.5 or kind == "ROCm"),
                 precision=("bf16" if native else "fp32") if active else None,
                 experimental=active and (external or not native or memory < 6.5))
     mesh_reason = ""
@@ -92,4 +124,9 @@ def engine_plans(info):
 if __name__ == "__main__":
     # External interpreters must include the main sampler dependencies.
     import diffusers, safetensors, tensordict, transformers, torchvision, plyfile
+    import torch
+    if torch.version.hip:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "third_party/Budget3D"))
+        from budget3d.sampling import sampler, turbo
+        from budget3d.models import load
     print(json.dumps(probe()))

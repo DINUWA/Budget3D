@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 import sys
+import os
+import amd_setup
 import subprocess
 from runtime_policy import CUDA_LOW_MIN_GIB, engine_plans, select_runtime
 import json
@@ -109,6 +111,11 @@ def gpu_info() -> dict:
             devices.append(dict(name=active["name"], vendor=vendor(active["name"]), driver=None))
     else:
         info["name"] = devices[0]["name"] if devices else None
+    info["amd"] = {
+        "eligible": any(amd_setup.supported(d["name"]) for d in devices),
+        "configured": bool(amd_setup.managed_python() or os.environ.get("BUDGET3D_ROCM_PYTHON")),
+        "preferred": os.environ.get("BUDGET3D_PREFER_ROCM") == "1",
+    }
     info["engines"] = engine_plans(info)
     if info["engines"]["budget3d"]["experimental"] and info["engines"]["budget3d"]["enabled"]:
         info["recommended_preset"] = "low"

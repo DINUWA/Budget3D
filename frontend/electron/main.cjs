@@ -17,6 +17,8 @@ function selectedModels() {
   return path.isAbsolute(folder) ? folder : "";
 }
 const modelFolder = selectedModels();
+const amdPreference = path.join(app.getPath("userData"), "prefer-rocm");
+const preferAMD = standalone && fs.existsSync(amdPreference);
 const API_URL = "http://127.0.0.1:" + (portable ? 8643 : 8642);
 const DEV_URL = process.env.VITE_DEV_SERVER_URL || "http://localhost:5173";
 
@@ -45,6 +47,7 @@ function startBackend() {
   backendProc = spawn(exePath, portable ? [path.join(portableRoot, "backend", "app.py")] : [], {
     cwd: portable ? portableRoot : path.dirname(exePath),
     env: portable ? { ...process.env, BUDGET3D_PORT: "8643", HF_HUB_CACHE: path.join(dataDir || portableRoot, "hub"),
+      ...(preferAMD ? { BUDGET3D_PREFER_ROCM: "1" } : {}),
       ...(modelFolder ? { BUDGET3D_MODELS_DIR: modelFolder } : {}),
       ...(dataDir ? { BUDGET3D_DATA_DIR: dataDir } : {}), HF_HUB_OFFLINE: "1", PYTHONNOUSERSITE: "1", PYTHONPATH: "",
       BUDGET3D_TRELLIS_ROOT: standalone ? portableRoot : path.resolve(process.resourcesPath, "..", "..") } : process.env,
@@ -194,6 +197,13 @@ function getErrorHtml(msg) {
 
 // ─── App lifecycle ────────────────────────────────────────────────────────────
 app.whenReady().then(() => {
+  if (standalone) ipcMain.handle("gpu:prefer-amd", (event, enabled) => {
+    if (event.senderFrame !== mainWin?.webContents.mainFrame ||
+        !event.senderFrame.url.startsWith("file:")) throw Error("Unexpected sender");
+    if (enabled === true) fs.writeFileSync(amdPreference, "1");
+    else if (fs.existsSync(amdPreference)) fs.unlinkSync(amdPreference);
+    return enabled === true;
+  });
   if (standalone) ipcMain.handle("models:choose", async (event, reset) => {
     if (event.senderFrame !== mainWin?.webContents.mainFrame ||
         !event.senderFrame.url.startsWith("file:")) throw Error("Unexpected sender");

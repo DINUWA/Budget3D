@@ -51,6 +51,21 @@ shortcuts:
   Abort "Unable to update Studio. Close the app and retry."
   !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  !ifdef STUDIO_UPDATE
+  SetOutPath "$INSTDIR\resources\studio"
+  DetailPrint "Checking Radeon compatibility..."
+  nsExec::ExecToLog '"$OUTDIR\python\python.exe" -E -s -B "backend\amd_setup.py" --detect'
+  Pop $0
+  StrCmp $0 0 0 amd_end
+  MessageBox MB_YESNO|MB_DEFBUTTON2 "Install the experimental AMD ROCm 7.2.1 runtime for Idol and Turbo? This downloads several GB. Requires Windows 11 and AMD driver 26.2.2. Close Studio before continuing. Choose No to skip." /SD IDNO IDYES amd_install IDNO amd_end
+amd_install:
+  DetailPrint "Downloading and verifying the Radeon runtime..."
+  nsExec::ExecToLog '"$OUTDIR\python\python.exe" -E -s -B -u "backend\amd_setup.py"'
+  Pop $0
+  StrCmp $0 0 amd_end
+  MessageBox MB_OK|MB_ICONEXCLAMATION "Radeon setup failed. See the installation details. Studio was installed. Check your driver and network, then rerun Setup." /SD IDOK
+amd_end:
+  !endif
   !ifndef TEST
   SetOutPath "$INSTDIR"
   CreateShortcut "$DESKTOP\Budget3D Studio Preview.lnk" "$INSTDIR\Budget3D Studio.exe"
