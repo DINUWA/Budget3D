@@ -21,6 +21,7 @@ try {
     if ($LASTEXITCODE) { throw 'Archive check failed' }
 } finally { Pop-Location }
 $Digest = (Get-FileHash $Archive -Algorithm SHA256).Hash
-& $Compiler /V2 "/DSTAGE=$Stage" "/DZIP=$Zip" "/DDIGEST=$Digest" "$PSScriptRoot\preview.nsi"
+$SizeKB = & "$PSScriptRoot/payload_size.ps1" -Zip $Zip -Archive $Archive
+& $Compiler /V2 "/DPAYLOAD_KB=$SizeKB" "/DSTAGE=$Stage" "/DZIP=$Zip" "/DDIGEST=$Digest" "$PSScriptRoot\preview.nsi"
 if ($LASTEXITCODE) { throw 'NSIS failed' }
 Write-Host "Keep $Stage\Budget3D-Preview.exe and Studio.7z together."

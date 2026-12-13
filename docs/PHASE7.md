@@ -2,9 +2,11 @@
 
 ## First milestone
 
-Extract the test kit to a writable folder and close Studio. With the default
-Phase 6 preview installation, double-click Check-GPU.cmd to run an offline
-probe. Open gpu.json in the newly created folder. No model download is needed.
+Extract the test kit to a writable folder and close Studio.
+Double-click Check-GPU.cmd to run an offline probe. The Phase 8 kit checks
+the registered installation folder first, then uses the default when no
+location is registered. Open gpu.json in the newly created folder.
+No model download is needed.
 The probe uses CUDA first regardless of the preference saved in the desktop UI.
 
 ## Hardware-specific checks

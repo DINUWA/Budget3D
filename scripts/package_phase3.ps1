@@ -32,7 +32,8 @@ if ($LASTEXITCODE) { throw 'License inventory failed' }
 $Names = [IO.File]::ReadAllLines($BaseManifest)
 $Names += Get-ChildItem $Patch -Recurse -File | ForEach-Object { $_.FullName.Substring($Patch.Length + 1) }
 [IO.File]::WriteAllLines("$Stage/files.txt",[string[]]($Names | Sort-Object -Unique),[Text.Encoding]::Unicode)
-$Flags = @('/V2',"/DSTAGE=$Stage","/DZIP=$Zip","/DDIGEST=$Digest","/DSTUDIO_UPDATE=$Patch")
+$SizeKB = & "$PSScriptRoot/payload_size.ps1" -Zip $Zip -Archive "$Stage/Studio.7z" -Overlay $Patch
+$Flags = @('/V2',"/DPAYLOAD_KB=$SizeKB","/DSTAGE=$Stage","/DZIP=$Zip","/DDIGEST=$Digest","/DSTUDIO_UPDATE=$Patch")
 if ($TestInstall) { $Flags += '/DTEST' }
 & $Compiler @Flags "$PSScriptRoot/preview.nsi"
 if ($LASTEXITCODE) { throw 'NSIS failed' }

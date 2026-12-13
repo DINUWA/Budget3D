@@ -3,9 +3,11 @@
 ## Install or repair
 
 Keep Budget3D-Preview.exe and Studio.7z together. Run the EXE as the current
-user with the app closed. Setup checks the SHA-256 digest and extracts to
-%LOCALAPPDATA%\Programs\Budget3D Studio Preview. Rerun the same installer to
-restore packaged files. Windows Settings > Apps lists the uninstaller.
+user with the app closed. On a first install, choose an empty local folder
+or keep %LOCALAPPDATA%\Programs\Budget3D Studio Preview. Setup checks disk
+space before extracting the SHA-256 verified archive. Rerun the same installer
+to repair the registered installation in place. Windows Settings > Apps lists
+the uninstaller. See [Phase 8](PHASE8.md) for sizing and repair behavior.
 Uninstall removes files listed in the build manifest. Directories, runtime
 caches, the installation marker, downloaded models and user outputs remain.
 Back up work before testing any new release.

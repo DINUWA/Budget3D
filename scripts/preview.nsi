@@ -2,6 +2,10 @@ Unicode true
 RequestExecutionLevel user
 !include "MUI2.nsh"
 !include "TextFunc.nsh"
+!ifndef PAYLOAD_KB
+  !error "Calculate PAYLOAD_KB with payload_size.ps1"
+!endif
+Var RepairDir
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Budget3DStudioPreview"
 Name "Budget3D Studio Preview"
 OutFile "${STAGE}\Budget3D-Preview.exe"
@@ -11,6 +15,9 @@ InstallDir "$LOCALAPPDATA\Programs\Budget3D Studio Preview"
 !define MUI_WELCOMEPAGE_TITLE "Install or repair Budget3D Studio"
 !define MUI_WELCOMEPAGE_TEXT "Close Budget3D Studio before continuing. Keep Studio.7z beside this installer. Setup verifies and installs the application and AI runtimes. Existing model downloads and outputs are preserved.$\r$\n$\r$\nAfter installation, choose models in Settings > Model Management."
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE ChooseLocation
+!define MUI_DIRECTORYPAGE_TEXT_TOP "Choose an empty folder for Studio and its runtimes. Model downloads need additional space. Choose their folder in Settings after setup."
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Budget3D Studio.exe"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
@@ -18,12 +25,73 @@ InstallDir "$LOCALAPPDATA\Programs\Budget3D Studio Preview"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+Function .onInit
+  StrCpy $RepairDir ""
+  !ifndef TEST
+    ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
+    StrCmp $0 "" legacy
+    IfFileExists "$0\.budget3d-preview" managed legacy
+legacy:
+    StrCpy $0 "$LOCALAPPDATA\Programs\Budget3D Studio Preview"
+    IfFileExists "$0\Uninstall.exe" 0 done
+    IfFileExists "$0\.budget3d-preview" managed done
+managed:
+    StrCpy $RepairDir $0
+    StrCpy $INSTDIR $0
+done:
+  !endif
+FunctionEnd
+
+Function ChooseLocation
+  StrCmp $RepairDir "" +2
+  Abort
+FunctionEnd
+
 Section
+  AddSize ${PAYLOAD_KB}
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File "/oname=7za.exe" "${ZIP}"
   IfFileExists "$INSTDIR\.budget3d-preview" verify
-  IfFileExists "$INSTDIR\*.*" occupied verify
+  IfFileExists "$INSTDIR\*.*" 0 checkSpace
+  FindFirst $5 $6 "$INSTDIR\*.*"
+scan:
+  StrCmp $6 "" empty
+  StrCmp $6 "." skip
+  StrCmp $6 ".." skip
+  FindClose $5
+  Goto occupied
+skip:
+  FindNext $5 $6
+  Goto scan
+empty:
+  FindClose $5
+checkSpace:
+  ; Resolve the nearest existing parent, including mounted volumes.
+  StrCpy $1 "$INSTDIR"
+parent:
+  IfFileExists "$1\*.*" available
+  GetFullPathName $2 "$1\.."
+  StrCmp $2 "" spaceError
+  StrCmp $1 $2 spaceError
+  StrCpy $1 $2
+  Goto parent
+available:
+  System::Call 'kernel32::GetDiskFreeSpaceExW(w r1, *l .r3, p 0, p 0) i .r4'
+  StrCmp $4 0 spaceError
+  System::Int64Op $3 / 1024
+  Pop $3
+  !ifdef TEST
+    !ifdef TEST_FREE_KB
+      StrCpy $3 ${TEST_FREE_KB}
+    !endif
+  !endif
+  System::Int64Op $3 < ${PAYLOAD_KB}
+  Pop $4
+  StrCmp $4 0 verify
+  Abort "Insufficient disk space. Choose a drive with more free space."
+spaceError:
+  Abort "Unable to check free disk space. Choose another installation folder."
 occupied:
   Abort "Destination already exists and is not a managed installation."
 verify:
@@ -70,6 +138,7 @@ amd_end:
   SetOutPath "$INSTDIR"
   CreateShortcut "$DESKTOP\Budget3D Studio Preview.lnk" "$INSTDIR\Budget3D Studio.exe"
   CreateShortcut "$SMPROGRAMS\Budget3D Studio Preview.lnk" "$INSTDIR\Budget3D Studio.exe"
+  WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Budget3D Studio Preview"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\Budget3D Studio.exe"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -101,5 +170,5 @@ done:
   DeleteRegKey HKCU "${KEY}"
   !endif
   Delete "$INSTDIR\Uninstall.exe"
-  DetailPrint "User models and outputs retained in $INSTDIR"
+  DetailPrint "User models and outputs have been preserved."
 SectionEnd
