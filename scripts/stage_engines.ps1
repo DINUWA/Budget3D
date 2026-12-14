@@ -12,11 +12,18 @@ function Export-PythonRuntime($Venv,$Target){
 }
 $D3="$Studio\third_party\ComfyUI-Direct3D-V3"
 Copy-EngineTree third_party\ComfyUI "$Studio\third_party\ComfyUI" @("$PWD\third_party\ComfyUI\models","$PWD\third_party\ComfyUI\user","$PWD\third_party\ComfyUI\input","$PWD\third_party\ComfyUI\output","$PWD\third_party\ComfyUI\temp")
+if (Test-Path 'third_party/ComfyUI-Ideogram/.python-deps') {
+    Copy-EngineTree third_party/ComfyUI-Ideogram "$Studio\third_party\ComfyUI-Ideogram" @("$PWD\third_party\ComfyUI-Ideogram\models","$PWD\third_party\ComfyUI-Ideogram\user","$PWD\third_party\ComfyUI-Ideogram\input","$PWD\third_party\ComfyUI-Ideogram\output","$PWD\third_party\ComfyUI-Ideogram\temp")
+}
 Copy-EngineTree $Direct $D3 @("$Direct\models")
 Export-PythonRuntime backend\.venv-trellis "$Studio\mesh-python"
 Export-PythonRuntime "$Direct\.runtime" "$D3\.runtime"
 & "$Studio\mesh-python\python.exe" -B "$Studio\backend\trellis_worker.py" --check
 if($LASTEXITCODE){throw 'Mesh check failed'}
+if (Test-Path "$Studio\third_party\ComfyUI-Ideogram\.python-deps") {
+    & "$Studio\mesh-python\python.exe" -B "$Studio\backend\ideogram_worker.py" --check
+    if($LASTEXITCODE){throw 'Ideogram check failed'}
+}
 & "$D3\.runtime\python.exe" -B "$D3\worker.py" --help
 if($LASTEXITCODE){throw 'Direct3D worker failed'}
 Push-Location $D3

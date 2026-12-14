@@ -3,12 +3,14 @@ import {
   cancelJob,
   deleteAsset,
   fetchAssetAsFile,
-  generateGreyClay,
   getGpu,
   getHealth,
+  greyClayResult,
   jobStatus,
   listAssets,
   startGenerate,
+  startGreyClay,
+  startImageGenerate,
   startRefine,
   uploadAsset,
 } from "./api.js";
@@ -55,6 +57,12 @@ export default function App() {
   const [clayPreview, setClayPreview] = useState(null);
   const [clayNotice, setClayNotice] = useState(null);
   const [clayGenerating, setClayGenerating] = useState(false);
+  const [clayJob, setClayJob] = useState(null);
+  const [clayMagicPrompt, setClayMagicPrompt] = useState(false);
+  const clayInputRevision = useRef(0);
+  const clayPollTimerRef = useRef(null);
+  const clayJobIdRef = useRef(null);
+  const [imageParams, setImageParams] = useState({ prompt: "", canvas: "512x512", magicPrompt: false });
   const [refineMeshFile, setRefineMeshFile] = useState(null);
   const [multiFiles, setMultiFiles] = useState(EMPTY_VIEWS);
   const [multiPreviews, setMultiPreviews] = useState(EMPTY_VIEWS);
@@ -103,6 +111,7 @@ export default function App() {
   const [showSystemModal, setShowSystemModal] = useState(false);
 
   const pollTimerRef = useRef(null);
+  const generationRevision = useRef(0);
   const didInitQualityRef = useRef(false);
 
   const refreshAssets = useCallback(async (selectId = null) => {
@@ -141,6 +150,7 @@ export default function App() {
     refreshAssets();
     return () => {
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      if (clayPollTimerRef.current) clearInterval(clayPollTimerRef.current);
     };
   }, [refreshHealth, refreshAssets]);
 
@@ -163,7 +173,23 @@ export default function App() {
     });
   }
 
+  function stopActiveClayJob() {
+    if (clayPollTimerRef.current) {
+      clearInterval(clayPollTimerRef.current);
+      clayPollTimerRef.current = null;
+    }
+    const activeId = clayJobIdRef.current;
+    clayJobIdRef.current = null;
+    if (activeId) {
+      cancelJob(activeId).catch(() => {});
+    }
+    setClayGenerating(false);
+    setClayJob(null);
+  }
+
   function selectSingleFile(nextFile) {
+    clayInputRevision.current += 1;
+    stopActiveClayJob();
     setFile(nextFile);
     setClayNotice(null);
     setFilePreview((prev) => {
@@ -173,6 +199,8 @@ export default function App() {
   }
 
   function clearSingleFile() {
+    clayInputRevision.current += 1;
+    stopActiveClayJob();
     setFile(null);
     setFilePreview((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -181,6 +209,8 @@ export default function App() {
   }
 
   function selectClayFile(nextFile) {
+    clayInputRevision.current += 1;
+    stopActiveClayJob();
     setClayFile(nextFile);
     setClayNotice(null);
     setClayPreview((prev) => {
@@ -190,6 +220,8 @@ export default function App() {
   }
 
   function clearClayFile() {
+    clayInputRevision.current += 1;
+    stopActiveClayJob();
     setClayFile(null);
     setClayPreview((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -199,26 +231,71 @@ export default function App() {
 
   async function handleGenerateGreyClay() {
     if (!file || clayGenerating) return;
-    const imageEditReady = Boolean(backend?.engines?.image_edit?.ready);
-    if (!imageEditReady) {
-      setClayNotice({
-        type: "info",
-        key: "clay.comingSoonNotice",
-      });
-      return;
-    }
+    const revision = clayInputRevision.current;
+    stopActiveClayJob();
     setClayGenerating(true);
     setClayNotice(null);
+    setClayJob({ status: "queued", progress: 0 });
     try {
       const prompt = backend?.engines?.image_edit?.prompt || GREY_CLAY_PROMPT;
-      const blob = await generateGreyClay(file, prompt);
-      const generatedFile = new File([blob], "grey_clay.png", { type: blob.type || "image/png" });
-      selectClayFile(generatedFile);
+      const { job_id } = await startGreyClay(file, prompt, clayMagicPrompt);
+      if (revision !== clayInputRevision.current) {
+        await cancelJob(job_id).catch(() => {});
+        return;
+      }
+      clayJobIdRef.current = job_id;
+      setClayJob({ job_id, status: "queued", progress: 0 });
+      clayPollTimerRef.current = setInterval(async () => {
+        try {
+          const s = await jobStatus(job_id);
+          if (revision !== clayInputRevision.current) return;
+          setClayJob((prev) => ({ ...prev, ...s }));
+          if (s.status === "done") {
+            clearInterval(clayPollTimerRef.current);
+            clayPollTimerRef.current = null;
+            clayJobIdRef.current = null;
+            const blob = await greyClayResult(job_id);
+            if (revision !== clayInputRevision.current) return;
+            const generatedFile = new File([blob], "grey_clay.png", { type: blob.type || "image/png" });
+            setClayGenerating(false);
+            setClayJob(null);
+            selectClayFile(generatedFile);
+          } else if (s.status === "cancelled") {
+            clearInterval(clayPollTimerRef.current);
+            clayPollTimerRef.current = null;
+            clayJobIdRef.current = null;
+            setClayGenerating(false);
+            setClayJob(null);
+          } else if (s.status === "error") {
+            clearInterval(clayPollTimerRef.current);
+            clayPollTimerRef.current = null;
+            clayJobIdRef.current = null;
+            setClayGenerating(false);
+            setClayJob(null);
+            setClayNotice(s.error || "Grey Clay generation failed");
+          }
+        } catch (e) {
+          if (revision !== clayInputRevision.current) return;
+          clearInterval(clayPollTimerRef.current);
+          clayPollTimerRef.current = null;
+          clayJobIdRef.current = null;
+          setClayGenerating(false);
+          setClayJob(null);
+          setClayNotice(e.message || "Grey Clay generation failed");
+        }
+      }, 600);
     } catch (e) {
-      setClayNotice({ type: "bad", text: e.message || "Grey Clay generation failed" });
-    } finally {
+      if (revision === clayInputRevision.current) {
+        setClayNotice(e.message || "Grey Clay generation failed");
+      }
       setClayGenerating(false);
+      setClayJob(null);
     }
+  }
+
+  function handleCancelGreyClay() {
+    clayInputRevision.current += 1;
+    stopActiveClayJob();
   }
 
   async function handleSelectRefineMesh({ file: nextMesh, inputImageUrl, assetName }) {
@@ -253,15 +330,18 @@ export default function App() {
     });
   }
 
-  const effectiveEngine =
-    category === "mesh_refine"
+  const isImageGen = category === "image_gen";
+  const effectiveEngine = isImageGen
+    ? "ideogram"
+    : category === "mesh_refine"
       ? "direct3d_v3"
       : category === "gsplat"
         ? "budget3d"
         : lastMeshEngine;
   const isMultiView = category === "mesh" && effectiveEngine === "pixal3d_multiview";
-  const hasInput =
-    category === "mesh_refine"
+  const hasInput = isImageGen
+    ? Boolean(imageParams.prompt.trim())
+    : category === "mesh_refine"
       ? Boolean(refineMeshFile && (file || clayFile))
       : isMultiView
         ? Object.values(multiFiles).some(Boolean)
@@ -269,34 +349,46 @@ export default function App() {
   const isGenerating = Boolean(job && !["done", "error", "cancelled"].includes(job.status));
 
   async function onGenerate() {
-    if (!hasInput || isGenerating) return;
+    if (!hasInput || isGenerating || clayGenerating) return;
     setError(null);
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
 
     const runParams = { ...params, engine: effectiveEngine };
+    const revision = ++generationRevision.current;
     setJob({ status: "queued", progress: 0, engine: effectiveEngine });
 
     try {
-      const { job_id } =
-        category === "mesh_refine"
+      const [width, height] = imageParams.canvas.split("x").map(Number);
+      const { job_id } = isImageGen
+        ? await startImageGenerate(imageParams.prompt, width, height, imageParams.magicPrompt)
+        : category === "mesh_refine"
           ? await startRefine(refineMeshFile, file, clayFile, refineParams)
           : await startGenerate(isMultiView ? multiFiles : file, runParams);
+      if (revision !== generationRevision.current) {
+        await cancelJob(job_id).catch(() => {});
+        return;
+      }
       setJob({ job_id, status: "queued", progress: 0, engine: effectiveEngine });
 
       pollTimerRef.current = setInterval(async () => {
         try {
           const s = await jobStatus(job_id);
+          if (revision !== generationRevision.current) return;
           setJob((j) => ({ ...j, ...s }));
           if (s.status === "done") {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
             await refreshAssets(job_id);
+          } else if (s.status === "cancelled") {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
           } else if (s.status === "error") {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
             setError(s.error);
           }
         } catch {
+          if (revision !== generationRevision.current) return;
           clearInterval(pollTimerRef.current);
           pollTimerRef.current = null;
           setError(t("error.backendConnect"));
@@ -304,12 +396,14 @@ export default function App() {
         }
       }, 700);
     } catch (e) {
+      if (revision !== generationRevision.current) return;
       setError(e.message);
       setJob(null);
     }
   }
 
   async function onCancelGeneration() {
+    generationRevision.current += 1;
     if (pollTimerRef.current) {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -383,9 +477,13 @@ export default function App() {
     }
   }
 
-  const isGlbJob = job?.engine && job.engine !== "budget3d";
+  const isGlbJob = job?.engine && !["budget3d", "ideogram"].includes(job.engine);
   const stageLabel =
-    job?.engine === "direct3d_v3" && job?.status === "decoding"
+    job?.engine === "ideogram" && job.status === "sampling"
+      ? t("stage.imageSampling")
+      : job?.engine === "ideogram" && job.status === "decoding"
+        ? t("stage.imageDecoding")
+        : job?.engine === "direct3d_v3" && job?.status === "decoding"
       ? t("stage.direct3dDecoding")
       : job?.engine === "direct3d_v3" && job?.status === "exporting"
         ? t("stage.direct3dExporting")
@@ -408,6 +506,8 @@ export default function App() {
         category={category}
         params={{ ...params, engine: effectiveEngine }}
         setParams={handleSetParams}
+        imageParams={imageParams}
+        setImageParams={setImageParams}
         refineParams={refineParams}
         setRefineParams={setRefineParams}
         gpu={gpu}
@@ -421,7 +521,11 @@ export default function App() {
         onSelectClayFile={selectClayFile}
         onClearClayFile={clearClayFile}
         onGenerateGreyClay={handleGenerateGreyClay}
+        onCancelGreyClay={handleCancelGreyClay}
         clayGenerating={clayGenerating}
+        clayJob={clayJob}
+        clayMagicPrompt={clayMagicPrompt}
+        setClayMagicPrompt={setClayMagicPrompt}
         clayNotice={clayNotice}
         refineMeshFile={refineMeshFile}
         onSelectRefineMesh={handleSelectRefineMesh}
@@ -439,6 +543,7 @@ export default function App() {
         <StudioViewport
           activeAsset={activeAsset}
           onSelectAsset={setActiveAsset}
+          imageMode={isImageGen}
           generation={job}
           stageLabel={stageLabel}
           error={error}

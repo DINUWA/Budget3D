@@ -9,7 +9,7 @@ import {
 } from "./Icons.jsx";
 
 const CATEGORIES = [
-  { id: "image_gen", label: "Image Gen", icon: ImageGenIcon, placeholder: true },
+  { id: "image_gen", label: "Image Gen", icon: ImageGenIcon, placeholder: false },
   { id: "mesh", label: "Mesh Model", icon: MeshCubeIcon, placeholder: false },
   { id: "gsplat", label: "3DGS Model", icon: SplatOrbIcon, placeholder: false },
   { id: "mesh_refine", label: "3D Mesh Refine", icon: MeshRefineIcon, placeholder: false },

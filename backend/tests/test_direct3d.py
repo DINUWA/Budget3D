@@ -173,18 +173,69 @@ class Direct3DApiTests(unittest.TestCase):
             self.assertEqual(no_img.status_code, 422)
 
     def test_health_and_models_expose_direct3d_v3(self):
-        health = self.client.get("/api/health").json()
-        self.assertIn("direct3d_v3", health["engines"])
-        self.assertIn("image_edit", health["engines"])
-        self.assertFalse(health["engines"]["image_edit"]["ready"])
-        self.assertIn("graphite-gray digital master", health["engines"]["image_edit"]["prompt"])
-        clay_resp = self.client.post(
-            "/api/refine/generate-clay",
-            files={"image": ("color.png", io.BytesIO(b"PNG"), "image/png")},
-        )
-        self.assertEqual(clay_resp.status_code, 503)
+        with patch.object(app.ideogram, "status", return_value={"ready": False, "error": "Missing weights"}):
+            health = self.client.get("/api/health").json()
+            self.assertIn("direct3d_v3", health["engines"])
+            self.assertFalse(health["engines"]["image_edit"]["ready"])
+            self.assertIn("graphite-gray digital master", health["engines"]["image_edit"]["prompt"])
+            clay_resp = self.client.post(
+                "/api/refine/generate-clay",
+                files={"image": ("color.png", io.BytesIO(b"PNG"), "image/png")},
+            )
+            self.assertEqual(clay_resp.status_code, 503)
         models = self.client.get("/api/models").json()["models"]
         self.assertTrue(any(m["id"] == "direct3d_v3" for m in models))
+
+    def test_grey_clay_returns_the_edit_and_removes_temporary_input(self):
+        def generate(job, output):
+            self.assertEqual(job.params["engine"], "ideogram")
+            self.assertTrue(job.params["magic_prompt"])
+            self.assertEqual(job.params["prompt"], direct3d.GREY_CLAY_PROMPT)
+            self.assertEqual(Path(job.params["_image_path"]).read_bytes(), b"color PNG")
+            output.write_bytes(b"clay PNG")
+            job.status = "done"
+
+        with patch.object(app.ideogram, "status", return_value={"ready": True, "magic_prompt": True}):
+            with patch.object(app.ideogram, "run", side_effect=generate):
+                response = self.client.post(
+                    "/api/refine/generate-clay",
+                    data={"magic_prompt": "true"},
+                    files={"image": ("color.png", io.BytesIO(b"color PNG"), "image/png")},
+                )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "image/png")
+        self.assertEqual(response.content, b"clay PNG")
+        self.assertEqual(list(self.outputs.iterdir()), [])
+        self.assertEqual(app.JOBS, {})
+
+    def test_async_grey_clay_job_returns_result_and_cleans_up(self):
+        def start(job, output):
+            output.write_bytes(b"async clay PNG")
+            job.output_path = output
+            job.progress = 1.0
+            job.status = "done"
+
+        with patch.object(app.ideogram, "status", return_value={"ready": True, "magic_prompt": True}):
+            with patch.object(app.ideogram, "start_job", side_effect=start):
+                started = self.client.post(
+                    "/api/refine/generate-clay/start",
+                    data={"magic_prompt": "false"},
+                    files={"image": ("color.png", io.BytesIO(b"color PNG"), "image/png")},
+                )
+
+        self.assertEqual(started.status_code, 200, started.text)
+        job_id = started.json()["job_id"]
+        status = self.client.get(f"/api/jobs/{job_id}").json()
+        self.assertEqual(status["status"], "done")
+        self.assertEqual(status["result_format"], "png")
+
+        result = self.client.get(f"/api/refine/generate-clay/{job_id}/result")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.headers["content-type"], "image/png")
+        self.assertEqual(result.content, b"async clay PNG")
+        self.assertEqual(list(self.outputs.iterdir()), [])
+        self.assertEqual(app.JOBS, {})
 
     def test_status_reports_missing_when_paths_absent(self):
         missing = self.root / "missing_d3d"

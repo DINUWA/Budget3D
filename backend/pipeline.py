@@ -51,14 +51,20 @@ class Job:
     _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def snapshot(self) -> dict:
+        engine = self.params.get("engine", "budget3d")
+        result_format = "ply"
+        if engine in ("trellis2", "pixal3d", "pixal3d_multiview", "direct3d_v3"):
+            result_format = "glb"
+        elif engine == "ideogram":
+            result_format = "png"
         return {
             "job_id": self.job_id,
             "status": self.status,
             "progress": round(self.progress, 3),
             "error": self.error,
             "result_ready": self.status == "done",
-            "engine": self.params.get("engine", "budget3d"),
-            "result_format": "glb" if self.params.get("engine") in ("trellis2", "pixal3d", "pixal3d_multiview", "direct3d_v3") else "ply",
+            "engine": engine,
+            "result_format": result_format,
             "settings": {k: v for k, v in self.params.items()
                          if k not in ("image_path", "view_paths") and not k.startswith("_")},
         }

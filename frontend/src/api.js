@@ -124,10 +124,47 @@ export async function startRefine(meshFile, colorImageFile, clayImageFile, param
   return r.json();
 }
 
-export async function generateGreyClay(colorImageFile, prompt) {
+export async function startImageGenerate(prompt, width, height, magicPrompt) {
+  const form = new FormData();
+  form.append("prompt", prompt);
+  form.append("width", width);
+  form.append("height", height);
+  form.append("magic_prompt", magicPrompt);
+  const response = await fetch(`${API}/api/images/generate`, { method: "POST", body: form });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Image generation failed");
+  }
+  return response.json();
+}
+
+export async function startGreyClay(colorImageFile, prompt, magicPrompt) {
   const form = new FormData();
   form.append("image", colorImageFile);
   if (prompt) form.append("prompt", prompt);
+  form.append("magic_prompt", Boolean(magicPrompt));
+  const r = await fetch(`${API}/api/refine/generate-clay/start`, { method: "POST", body: form });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Grey Clay generation failed");
+  }
+  return r.json();
+}
+
+export async function greyClayResult(jobId) {
+  const r = await fetch(`${API}/api/refine/generate-clay/${encodeURIComponent(jobId)}/result`);
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Failed to load Grey Clay result");
+  }
+  return r.blob();
+}
+
+export async function generateGreyClay(colorImageFile, prompt, magicPrompt) {
+  const form = new FormData();
+  form.append("image", colorImageFile);
+  if (prompt) form.append("prompt", prompt);
+  form.append("magic_prompt", Boolean(magicPrompt));
   const r = await fetch(`${API}/api/refine/generate-clay`, { method: "POST", body: form });
   if (!r.ok) {
     const e = await r.json().catch(() => ({}));

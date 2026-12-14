@@ -31,18 +31,20 @@ import random
 import re
 import shutil
 import json
+import tempfile
 from pathlib import Path
 
 import storage_paths as storage
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from typing import Literal
 
 import direct3d
 import gpu as gpu_mod
+import ideogram
 from runtime_policy import engine_plans
 import model_manager
 import pipeline as pipeline_mod
@@ -124,8 +126,8 @@ def _build_asset_entry(scope: str, path: Path) -> dict | None:
     meta = _read_json_meta(path) if scope == "outputs" else {}
     if ext in ALLOWED_IMAGE_EXTS:
         asset_type = "image"
-        engine = "upload"
-        job_id = None
+        engine = meta.get("engine", "upload")
+        job_id = path.stem if engine == "ideogram" else None
         input_image_url = f"/api/assets/file/{scope}/{path.name}"
     else:
         asset_type = "mesh" if ext == ".glb" else "splat"
@@ -187,6 +189,9 @@ def restore() -> None:
 
 @app.on_event("shutdown")
 def stop_workers():
+    for job in list(JOBS.values()):
+        if job.params.get("engine") == "ideogram" and job.status not in ("done", "error", "cancelled"):
+            ideogram.cancel_job(job)
     EXPORTS.shutdown()
 
 
@@ -204,6 +209,7 @@ def health():
     g = gpu_mod.gpu_info()
     weights = {name: str(path.exists()) for name, path in pipeline_mod.CKPT.items()}
     repo_ok = pipeline_mod.REPO_DIR.exists()
+    image_engine = ideogram.status()
     return {
         "ok": True,
         "cuda_available": g["available"] and g.get("runtime", "CUDA") == "CUDA",
@@ -216,9 +222,9 @@ def health():
             "pixal3d": trellis.engine_status("pixal3d"),
             "pixal3d_multiview": trellis.engine_status("pixal3d_multiview"),
             "direct3d_v3": direct3d.status(),
+            "image_gen": image_engine,
             "image_edit": {
-                "ready": False,
-                "name": "Grey Clay AI Generator",
+                **image_engine,
                 "prompt": direct3d.GREY_CLAY_PROMPT,
             },
         },
@@ -482,16 +488,106 @@ def refine_mesh(
     return {"job_id": job_id, "params": params}
 
 
+def _image_settings(prompt: str, seed: int | None, magic_prompt: bool) -> dict:
+    prompt = prompt.strip()
+    if not prompt:
+        raise HTTPException(422, "Enter an image prompt.")
+    if len(prompt) > 16000:
+        raise HTTPException(422, "Image prompts must be at most 16,000 characters.")
+    engine = ideogram.status()
+    if not engine["ready"]:
+        raise HTTPException(503, engine["error"])
+    if magic_prompt and not engine["magic_prompt"]:
+        raise HTTPException(503, "The Ideogram Magic Prompt LoRA is missing.")
+    return {
+        "engine": "ideogram", "prompt": prompt, "steps": 12,
+        "seed": seed if seed is not None else random.randrange(2**32),
+        "magic_prompt": magic_prompt,
+    }
+
+
+@app.post("/api/images/generate")
+def generate_image(
+    prompt: str = Form(...),
+    width: int = Form(512),
+    height: int = Form(512),
+    seed: int | None = Form(None, ge=0, le=2**32 - 1),
+    magic_prompt: bool = Form(False),
+):
+    if (width, height) not in {(512, 512), (640, 384), (384, 640)}:
+        raise HTTPException(422, "Choose a supported Image Gen canvas size.")
+    params = {**_image_settings(prompt, seed, magic_prompt), "width": width, "height": height,
+              "_save_asset": True}
+    job_id = uuid.uuid4().hex[:12]
+    job = JOBS[job_id] = pipeline_mod.Job(job_id=job_id, params=params)
+    ideogram.start_job(job, OUTPUTS_DIR / f"{job_id}.png")
+    return {"job_id": job_id}
+
+
+def _prepare_grey_clay_job(image: UploadFile, prompt: str, magic_prompt: bool, temp_dir: Path) -> tuple[str, pipeline_mod.Job, Path]:
+    params = _image_settings(prompt, None, magic_prompt)
+    ext = Path(image.filename or "").suffix.lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise HTTPException(422, "Choose a PNG, JPEG, or WebP color image.")
+    if image.size is not None and image.size > 32 * 1024 * 1024:
+        raise HTTPException(413, "The color image must be at most 32 MB.")
+    job_id = uuid.uuid4().hex[:12]
+    reference = temp_dir / f"reference{ext}"
+    with reference.open("wb") as target:
+        shutil.copyfileobj(image.file, target)
+    params.update(width=512, height=512, max_side=768, _image_path=str(reference))
+    output = temp_dir / "grey_clay.png"
+    job = JOBS[job_id] = pipeline_mod.Job(job_id=job_id, params=params)
+    return job_id, job, output
+
+
 @app.post("/api/refine/generate-clay")
 def generate_grey_clay_image(
     image: UploadFile = File(...),
     prompt: str = Form(direct3d.GREY_CLAY_PROMPT),
+    magic_prompt: bool = Form(False),
 ):
-    raise HTTPException(
-        503,
-        "Image generation / editing AI model is not installed yet. "
-        "Connect an image editing model in the future to convert Color -> Grey Clay automatically.",
-    )
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="grey-clay-", dir=OUTPUTS_DIR) as temp:
+        job_id, job, output = _prepare_grey_clay_job(image, prompt, magic_prompt, Path(temp))
+        try:
+            ideogram.run(job, output)
+            if job.status != "done":
+                raise HTTPException(500, job.error or "Grey Clay generation was cancelled.")
+            return Response(output.read_bytes(), media_type="image/png")
+        finally:
+            JOBS.pop(job_id, None)
+
+
+@app.post("/api/refine/generate-clay/start")
+def start_grey_clay_image(
+    image: UploadFile = File(...),
+    prompt: str = Form(direct3d.GREY_CLAY_PROMPT),
+    magic_prompt: bool = Form(False),
+):
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(tempfile.mkdtemp(prefix="grey-clay-", dir=OUTPUTS_DIR))
+    try:
+        job_id, job, output = _prepare_grey_clay_job(image, prompt, magic_prompt, temp_dir)
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    job.params["_cleanup_dir"] = str(temp_dir)
+    ideogram.start_job(job, output)
+    return {"job_id": job_id}
+
+
+@app.get("/api/refine/generate-clay/{job_id}/result")
+def grey_clay_result(job_id: str):
+    job = JOBS.get(job_id)
+    if job is None or job.params.get("engine") != "ideogram" or not job.params.get("_cleanup_dir"):
+        raise HTTPException(404, "Unknown Grey Clay job")
+    if job.status != "done" or not job.output_path or not job.output_path.is_file():
+        raise HTTPException(409, f"Grey Clay job is not finished (status={job.status})")
+    data = job.output_path.read_bytes()
+    shutil.rmtree(job.params["_cleanup_dir"], ignore_errors=True)
+    JOBS.pop(job_id, None)
+    return Response(data, media_type="image/png")
 
 
 @app.get("/api/jobs/{job_id}")
@@ -507,7 +603,10 @@ def job_cancel(job_id: str):
     job = JOBS.get(job_id)
     if not job:
         raise HTTPException(404, "Unknown job")
-    pipeline_mod.cancel_job(job)
+    if job.params.get("engine") == "ideogram":
+        ideogram.cancel_job(job)
+    else:
+        pipeline_mod.cancel_job(job)
     return {"ok": True}
 
 
@@ -610,7 +709,7 @@ def list_assets():
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     assets = []
     for path in OUTPUTS_DIR.iterdir():
-        if path.is_file() and path.suffix.lower() in ALLOWED_MODEL_EXTS:
+        if path.is_file() and path.suffix.lower() in (ALLOWED_MODEL_EXTS | ALLOWED_IMAGE_EXTS):
             if path.suffix.lower() == ".ply":
                 _register_ply_job(path.stem, path)
             entry = _build_asset_entry("outputs", path)
