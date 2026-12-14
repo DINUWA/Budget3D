@@ -72,3 +72,40 @@ class ModelManagerApiTests(unittest.TestCase):
     def test_unknown_model_returns_404(self):
         self.assertEqual(self.client.post("/api/models/nonexistent/install").status_code, 404)
         self.assertEqual(self.client.delete("/api/models/nonexistent").status_code, 404)
+
+    def test_turbo_installs_shared_assets_and_preserves_them_on_removal(self):
+        def fake_download(url, dest, cancel_event, on_progress):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"fixture")
+
+        def fake_conversion(cmd, **kwargs):
+            folder = Path(cmd[-1]) / "vith16plus_lvd1689m"
+            folder.mkdir()
+            for item in ("model.safetensors", "preprocessor_config.json", "config.json"):
+                if item.endswith(".json"):
+                    (folder / item).write_bytes(b"{}")
+                else:
+                    from safetensors.numpy import save_file
+                    import numpy as np
+                    save_file({"test": np.ones(1)}, folder / item)
+            from unittest.mock import MagicMock
+            proc = MagicMock(returncode=0)
+            proc.poll.return_value = 0
+            proc.__enter__.return_value = proc
+            return proc
+
+        with patch.object(model_manager, "_download_file", side_effect=fake_download), \
+                patch.object(model_manager.subprocess, "Popen", side_effect=fake_conversion) as convert:
+            task = model_manager.start_install("budget3d_turbo")
+            for _ in range(100):
+                if task.status in ("done", "error"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(task.status, "done", task.error)
+            convert.assert_called_once()
+        models = {m["id"]: m for m in model_manager.list_models()}
+        self.assertTrue(models["budget3d_turbo"]["installed"])
+        self.assertTrue(models["budget3d_shared"]["installed"])
+        model_manager.uninstall_model("budget3d_turbo")
+        self.assertTrue((self.weights_dir / "flux/vae/config.json").exists())
+        self.assertFalse((self.weights_dir / "idol_turbo_lora.safetensors").exists())

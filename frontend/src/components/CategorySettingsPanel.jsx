@@ -2,16 +2,11 @@ import React, { useState } from "react";
 import DropZone from "./DropZone.jsx";
 import MeshDropZone from "./MeshDropZone.jsx";
 import MultiViewDropZone from "./MultiViewDropZone.jsx";
-import { SparkleIcon, ImageGenIcon, TextureIcon } from "./Icons.jsx";
+import { SparkleIcon, TextureIcon } from "./Icons.jsx";
 import { GREY_CLAY_PROMPT } from "../constants/clayPrompt.js";
 import { useLanguage } from "../i18n.jsx";
 
 const PLACEHOLDER_META = {
-  image_gen: {
-    title: "Image Generator (Coming Soon)",
-    Icon: ImageGenIcon,
-    descKey: "placeholder.imageGen.desc",
-  },
   texture: {
     title: "Texture Studio (Coming Soon)",
     Icon: TextureIcon,
@@ -93,6 +88,8 @@ export default function CategorySettingsPanel({
   category,
   params,
   setParams,
+  imageParams,
+  setImageParams,
   refineParams,
   setRefineParams,
   gpu,
@@ -106,7 +103,11 @@ export default function CategorySettingsPanel({
   onSelectClayFile,
   onClearClayFile,
   onGenerateGreyClay,
+  onCancelGreyClay,
   clayGenerating,
+  clayJob,
+  clayMagicPrompt,
+  setClayMagicPrompt,
   clayNotice,
   refineMeshFile,
   onSelectRefineMesh,
@@ -121,6 +122,7 @@ export default function CategorySettingsPanel({
 }) {
   const { t } = useLanguage();
   const engines = backend?.engines;
+  const isImageGen = category === "image_gen";
   const isMesh = category === "mesh";
   const isGsplat = category === "gsplat";
   const isRefine = category === "mesh_refine";
@@ -131,11 +133,15 @@ export default function CategorySettingsPanel({
   const isMultiView = isMesh && activeMeshEngine === "pixal3d_multiview";
   const isPixal = isMesh && (activeMeshEngine === "pixal3d" || activeMeshEngine === "pixal3d_multiview");
   const engineStatus = isMesh ? engines?.[activeMeshEngine] : isRefine ? engines?.direct3d_v3 : null;
-  const imageEditReady = Boolean(engines?.image_edit?.ready);
+  const imageGen = engines?.image_gen;
+  const imageEdit = engines?.image_edit;
+  const imageEditReady = Boolean(imageEdit?.ready);
   const clayPromptText = engines?.image_edit?.prompt || GREY_CLAY_PROMPT;
   const [showClayPrompt, setShowClayPrompt] = useState(false);
   const [copiedClayPrompt, setCopiedClayPrompt] = useState(false);
   const rec = gpu?.recommended_preset;
+  const gpuPlan = gpu?.engines?.[isMesh ? activeMeshEngine : isRefine ? "direct3d_v3" : "budget3d"];
+  const gpuBlocked = gpuPlan ? !gpuPlan.enabled : backend && !backend.cuda_available;
 
   async function copyClayPrompt() {
     try {
@@ -164,7 +170,7 @@ export default function CategorySettingsPanel({
   }
 
   const headerMeta = {
-    image_gen: { title: "Image Generator", pill: "Placeholder" },
+    image_gen: { title: "Image Generator", pill: "Ideogram 4.6" },
     mesh: { title: "Mesh Model", pill: "TRELLIS.2 · Pixal3D" },
     gsplat: { title: "3DGS Model", pill: "Budget3D" },
     mesh_refine: { title: "3D Mesh Refine", pill: "Direct3D-V3" },
@@ -173,9 +179,11 @@ export default function CategorySettingsPanel({
 
   const generateDisabled =
     isGenerating ||
+    clayGenerating ||
     !hasInput ||
+    (isImageGen && !imageGen?.ready) ||
     ((isMesh || isRefine) && !engineStatus?.ready) ||
-    (backend && !backend.cuda_available);
+    gpuBlocked;
 
   return (
     <aside className="settings-sidebar" aria-label="Category settings">
@@ -190,6 +198,41 @@ export default function CategorySettingsPanel({
       </div>
 
       <div className="settings-scroll">
+        {isImageGen && (
+          <div className="image-gen-settings">
+            <label>
+              <span>Prompt</span>
+              <textarea
+                rows={7}
+                maxLength={16000}
+                placeholder="Describe the image you want to generate"
+                value={imageParams.prompt}
+                onChange={(e) => setImageParams((p) => ({ ...p, prompt: e.target.value }))}
+              />
+            </label>
+            <label>
+              <span>Canvas</span>
+              <select
+                value={imageParams.canvas}
+                onChange={(e) => setImageParams((p) => ({ ...p, canvas: e.target.value }))}
+              >
+                <option value="512x512">Square · 512 × 512</option>
+                <option value="640x384">Landscape · 640 × 384</option>
+                <option value="384x640">Portrait · 384 × 640</option>
+              </select>
+            </label>
+            {imageGen?.magic_prompt && (
+              <ToggleSwitch
+                label="Magic Prompt"
+                hint="Expand the prompt with the local Qwen encoder."
+                checked={imageParams.magicPrompt}
+                onChange={(magicPrompt) => setImageParams((p) => ({ ...p, magicPrompt }))}
+              />
+            )}
+            {imageGen?.error && <div className="inline-alert bad">{imageGen.error}</div>}
+          </div>
+        )}
+
         {isPlaceholder && (() => {
           const PlaceholderIcon = placeholderMeta.Icon;
           return (
@@ -354,7 +397,8 @@ export default function CategorySettingsPanel({
               <ToggleSwitch
                 label="CPU / RAM Offloading"
                 hint={t("mesh.hint.offload")}
-                checked={params.offload}
+                checked={Boolean(gpuPlan?.force_offload || params.offload)}
+                disabled={Boolean(gpuPlan?.force_offload)}
                 onChange={(v) => setParams((p) => ({ ...p, offload: v }))}
               />
               <ToggleSwitch
@@ -391,6 +435,7 @@ export default function CategorySettingsPanel({
                 {GS_QUALITIES.map((q) => (
                   <button
                     key={q.key}
+                    disabled={Boolean(gpu?.vram_gb && gpu?.presets?.[q.key]?.min_vram_gb > gpu.vram_gb)}
                     type="button"
                     className={`preset-chip ${params.quality === q.key ? "selected" : ""}`}
                     onClick={() =>
@@ -513,27 +558,32 @@ export default function CategorySettingsPanel({
                   type="button"
                   className="btn-ghost"
                   style={{ flex: 1, justifyContent: "center" }}
-                  disabled={!file || clayGenerating}
-                  onClick={() => {
-                    if (!imageEditReady) setShowClayPrompt(true);
-                    onGenerateGreyClay?.();
-                  }}
+                  disabled={!file || clayGenerating || isGenerating || !imageEditReady || !backend?.cuda_available}
+                  onClick={onGenerateGreyClay}
                   title={
                     !file
                       ? t("refine.clayBtn.noFile")
                       : imageEditReady
                         ? t("refine.clayBtn.ready")
-                        : t("refine.clayBtn.soon")
+                        : imageEdit?.error
                   }
                 >
                   <SparkleIcon size={13} />
                   <span>
                     {clayGenerating
-                      ? "Generating Grey Clay…"
+                      ? `Generating Grey Clay… (${Math.round((clayJob?.progress || 0) * 100)}%)`
                       : "Generate Grey Clay from Color (AI)"}
                   </span>
-                  {!imageEditReady && <span className="rail-soon" style={{ position: "static", marginLeft: 2 }}>Soon</span>}
                 </button>
+                {clayGenerating && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={onCancelGreyClay}
+                  >
+                    Cancel
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn-ghost"
@@ -544,11 +594,26 @@ export default function CategorySettingsPanel({
                 </button>
               </div>
 
-              {clayNotice && (
-                <div className={`inline-alert ${clayNotice.type === "bad" ? "bad" : "info"}`}>
-                  {clayNotice.key ? t(clayNotice.key) : clayNotice.text}
+              {clayGenerating && (
+                <div className="progress-bar-track" style={{ height: 5 }}>
+                  <div
+                    className="progress-bar-fill"
+                    style={{ width: `${Math.round((clayJob?.progress || 0) * 100)}%` }}
+                  />
                 </div>
               )}
+
+              {imageEdit?.magic_prompt && (
+                <ToggleSwitch
+                  label="Magic Prompt"
+                  hint="Use the color reference to expand the clay edit instructions."
+                  checked={clayMagicPrompt}
+                  disabled={clayGenerating}
+                  onChange={setClayMagicPrompt}
+                />
+              )}
+              {imageEdit?.error && <div className="inline-alert bad">{imageEdit.error}</div>}
+              {clayNotice && <div className="inline-alert bad" role="alert">{clayNotice}</div>}
 
               {showClayPrompt && (
                 <div
@@ -753,9 +818,15 @@ export default function CategorySettingsPanel({
           </>
         )}
 
-        {backend && !backend.cuda_available && (
+        {!isPlaceholder && gpuBlocked && (
+          <div className="inline-alert warn">{gpuPlan?.reason || t("gpu.cudaMissing")}</div>
+        )}
+        {!gpuBlocked && isGsplat && gpuPlan?.sequential && (
           <div className="inline-alert warn">
-            {t("gpu.cudaMissing")}
+            {gpuPlan.experimental ? "Experimental " : ""}{gpuPlan.precision.toUpperCase()} mode.
+            {gpuPlan.cpu_encoder
+              ? "Image encoding runs on CPU. A GPU memory error triggers one retry at a lower token budget."
+              : "Stages run separately to reduce GPU memory use."}
           </div>
         )}
       </div>
@@ -773,7 +844,9 @@ export default function CategorySettingsPanel({
               ? isRefine
                 ? "Refining…"
                 : "Generating…"
-              : !hasInput
+              : isImageGen
+                ? "Generate Image"
+                : !hasInput
                 ? isRefine
                   ? !refineMeshFile
                     ? t("generate.missing.coarseMesh")

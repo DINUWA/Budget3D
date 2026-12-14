@@ -9,6 +9,7 @@ import {
   CenterViewIcon,
   GridIcon,
   HelpIcon,
+  ImageGenIcon,
   MeshCubeIcon,
   RotateIcon,
 } from "./Icons.jsx";
@@ -16,6 +17,7 @@ import {
 export default function StudioViewport({
   activeAsset,
   onSelectAsset,
+  imageMode,
   generation,
   stageLabel,
   error,
@@ -40,6 +42,7 @@ export default function StudioViewport({
     }
   }, [activeAsset]);
 
+  const imageViewport = activeAsset?.type === "image" || (!activeAsset && imageMode);
   const isGenerating =
     generation && !["done", "error", "cancelled"].includes(generation.status);
 
@@ -63,7 +66,7 @@ export default function StudioViewport({
   return (
     <section
       className={`viewport-stage ${dropOver ? "drop-active" : ""}`}
-      aria-label="3D view space"
+      aria-label={imageViewport ? "Image preview" : "3D view space"}
       onDragOver={handleDragOver}
       onDragLeave={() => setDropOver(false)}
       onDrop={handleDrop}
@@ -71,7 +74,7 @@ export default function StudioViewport({
       <div className="viewport-hud-top">
         <div className="viewport-chip">
           <span className="tag">
-            {activeAsset ? activeAsset.format : "3D Stage"}
+            {activeAsset ? activeAsset.format : imageViewport ? "Image Gen" : "3D Stage"}
           </span>
           <span>
             {activeAsset
@@ -79,10 +82,10 @@ export default function StudioViewport({
               : "No asset loaded"}
           </span>
         </div>
-        <AxisGizmo ref={gizmoRef} />
+        {!imageViewport && <AxisGizmo ref={gizmoRef} />}
       </div>
 
-      <div className="viewport-toolbar" aria-label="Viewport tools">
+      {!imageViewport && <div className="viewport-toolbar" aria-label="Viewport tools">
         <button
           type="button"
           className={`tool-icon-btn ${autoRotate ? "active" : ""}`}
@@ -115,9 +118,9 @@ export default function StudioViewport({
         >
           <HelpIcon />
         </button>
-      </div>
+      </div>}
 
-      {showHelp && (
+      {showHelp && !imageViewport && (
         <div
           className="viewport-chip"
           style={{
@@ -141,12 +144,10 @@ export default function StudioViewport({
       {!activeAsset && !isGenerating && !error && (
         <div className="viewport-empty">
           <div className="viewport-empty-orb">
-            <MeshCubeIcon />
+            {imageViewport ? <ImageGenIcon /> : <MeshCubeIcon />}
           </div>
-          <h3>3D View Space</h3>
-          <p>
-            {t("viewport.emptyDesc")}
-          </p>
+          <h3>{imageViewport ? "Image Preview" : "3D View Space"}</h3>
+          <p>{imageViewport ? "Generated images appear here." : t("viewport.emptyDesc")}</p>
         </div>
       )}
 

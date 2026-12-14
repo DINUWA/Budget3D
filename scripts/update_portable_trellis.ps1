@@ -16,7 +16,7 @@ if (-not (Test-Path -LiteralPath "$Archive.before-trellis")) {
     Copy-Item -LiteralPath $Archive -Destination "$Archive.before-trellis"
 }
 Copy-Item -LiteralPath $NewArchive -Destination $Archive -Force
-foreach ($Name in @('app.py', 'pipeline.py', 'trellis.py', 'direct3d.py', 'direct3d_helper.py', 'model_manager.py')) {
+foreach ($Name in @('app.py', 'pipeline.py', 'trellis.py', 'trellis_worker.py', 'direct3d.py', 'direct3d_helper.py', 'ideogram.py', 'ideogram_worker.py', 'model_manager.py', 'model_transfer.py', 'storage_paths.py')) {
     $Destination = Join-Path $Resources "studio\backend\$Name"
     if ((Test-Path -LiteralPath $Destination) -and -not (Test-Path -LiteralPath "$Destination.before-trellis")) {
         Copy-Item -LiteralPath $Destination -Destination "$Destination.before-trellis"

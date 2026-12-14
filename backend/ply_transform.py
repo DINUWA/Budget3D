@@ -13,53 +13,57 @@ quaternions (rot_0..rot_3 stored as w, x, y, z) are all transformed.
 from __future__ import annotations
 
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 from plyfile import PlyData
 
 
-def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Hamilton product, arrays shaped (N, 4) as (w, x, y, z)."""
-    aw, ax, ay, az = a[:, 0], a[:, 1], a[:, 2], a[:, 3]
-    bw, bx, by, bz = b[:, 0], b[:, 1], b[:, 2], b[:, 3]
-    return np.stack([
-        aw * bw - ax * bx - ay * by - az * bz,
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-    ], axis=1)
+_CHUNK_SIZE = 32768
+_ROTATION = ("rot_0", "rot_1", "rot_2", "rot_3")
+
+
+def _rotate_vertices(vertices: np.ndarray) -> None:
+    fields = vertices.dtype.names
+    axes = ["x", "y"]
+    if all(name in fields for name in ("nx", "ny", "nz")):
+        axes.extend(("nx", "ny"))
+    for name in axes:
+        np.negative(vertices[name], out=vertices[name])
+
+    if not all(name in fields for name in _ROTATION):
+        return
+    for start in range(0, len(vertices), _CHUNK_SIZE):
+        chunk = vertices[start:start + _CHUNK_SIZE]
+        # (0, 0, 0, 1) * (w, x, y, z) = (-z, -y, x, w).
+        q = np.empty((len(chunk), 4), dtype=np.float64)
+        q[:, 0] = -chunk["rot_3"]
+        q[:, 1] = -chunk["rot_2"]
+        q[:, 2] = chunk["rot_1"]
+        q[:, 3] = chunk["rot_0"]
+        q /= np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
+        q[q[:, 0] < 0] *= -1.0
+        for index, name in enumerate(_ROTATION):
+            chunk[name] = q[:, index]
 
 
 def make_y_up(ply_path, overwrite: bool = True) -> str:
     """Rotate a splat PLY by 180 deg about Z so the model stands upright (+Y up)."""
-    ply = PlyData.read(str(ply_path), mmap=False)
-    v = ply["vertex"]
-
-    x = np.asarray(v["x"]); y = np.asarray(v["y"]); z = np.asarray(v["z"])
-    v["x"], v["y"] = -x, -y          # (x, y, z) -> (-x, -y, z)
-
-    if all(p in v.data.dtype.names for p in ("nx", "ny", "nz")):
-        nx = np.asarray(v["nx"]); ny = np.asarray(v["ny"])
-        v["nx"], v["ny"] = -nx, -ny
-
-    if all(p in v.data.dtype.names for p in ("rot_0", "rot_1", "rot_2", "rot_3")):
-        # 180 deg about Z as a quaternion (w, x, y, z)
-        q_flip = np.tile(np.array([0.0, 0.0, 0.0, 1.0]), (len(v), 1))
-        q = np.stack([np.asarray(v["rot_0"]), np.asarray(v["rot_1"]),
-                      np.asarray(v["rot_2"]), np.asarray(v["rot_3"])], axis=1)
-        q_new = _quat_mul(q_flip, q)
-        q_new /= np.maximum(np.linalg.norm(q_new, axis=1, keepdims=True), 1e-12)
-        # canonical sign so neighbouring splats keep consistent representations
-        q_new[q_new[:, 0] < 0] *= -1.0
-        v["rot_0"], v["rot_1"] = q_new[:, 0], q_new[:, 1]
-        v["rot_2"], v["rot_3"] = q_new[:, 2], q_new[:, 3]
-
-    out = ply_path if overwrite else str(ply_path).replace(".ply", "_yup.ply")
-    out = Path(out)
-    tmp = out.with_suffix(".ply.tmp")
-    PlyData([v], text=ply.text).write(str(tmp))
-    del ply, v, q_new, q, q_flip   # release plyfile's mmap before replacing
-    tmp.replace(out)
+    source = Path(ply_path)
+    # Copy-on-write mapping avoids the slow per-property binary parser.
+    ply = PlyData.read(str(source), mmap="c")
+    _rotate_vertices(ply["vertex"].data)
+    out = source if overwrite else source.with_name(source.stem + "_yup.ply")
+    # Keep the original intact until the complete replacement is closed on Windows.
+    temp = NamedTemporaryFile(dir=out.parent, suffix=".ply.tmp", delete=False)
+    tmp = Path(temp.name)
+    try:
+        with temp:
+            ply.write(temp)
+        del ply  # Release the source mapping before replacing it on Windows.
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
     return str(out)
 
 

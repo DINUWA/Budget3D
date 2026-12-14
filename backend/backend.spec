@@ -49,7 +49,11 @@ hidden = [
     "pipeline",
     "trellis",
     "direct3d",
+    "direct3d_helper",
+    "ideogram",
     "model_manager",
+    "model_transfer",
+    "storage_paths",
     "mesh_export",
     "export_jobs",
     "ply_transform",
@@ -62,6 +66,8 @@ a = Analysis(
     datas=([(str(ROOT / name), "mesh_worker") for name in
             ("mesh_export.py", "splat_render.py", "texture_bake.py")]
            + [(str(ROOT / "direct3d_helper.py"), "backend")]
+           + [(str(ROOT / "ideogram_worker.py"), "backend")]
+           + [(str(ROOT / "trellis_worker.py"), "backend")]
            + [(str(ROOT.parent / "docs" / "BUDGET3D_RENDERER_LICENSE.txt"), "docs")]),
     hiddenimports=hidden,
     hookspath=[],

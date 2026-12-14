@@ -67,6 +67,30 @@ class AssetsApiTests(unittest.TestCase):
         self.assertEqual(del_res.status_code, 200)
         self.assertNotIn(uploaded["job_id"], app.JOBS)
 
+    def test_image_generation_appears_in_asset_library(self):
+        def generate(job, output):
+            self.assertEqual((job.params["width"], job.params["height"]), (640, 384))
+            self.assertEqual(job.params["seed"], 42)
+            output.write_bytes(b"image PNG")
+            output.with_suffix(".json").write_text(json.dumps({"engine": "ideogram"}), encoding="utf-8")
+            job.status = "done"
+
+        with patch.object(app.ideogram, "status", return_value={"ready": True, "magic_prompt": True}):
+            with patch.object(app.ideogram, "start_job", side_effect=generate):
+                response = self.client.post("/api/images/generate", data={
+                    "prompt": "A clay fox", "width": 640, "height": 384, "seed": 42,
+                })
+
+        self.assertEqual(response.status_code, 200)
+        job_id = response.json()["job_id"]
+        job = self.client.get(f"/api/jobs/{job_id}").json()
+        self.assertEqual(job["result_format"], "png")
+        self.assertEqual(job["status"], "done")
+        asset, = self.client.get("/api/assets").json()["assets"]
+        self.assertEqual(asset["job_id"], job_id)
+        self.assertEqual(asset["type"], "image")
+        self.assertEqual(self.client.get(asset["url"]).content, b"image PNG")
+
     def test_rejects_invalid_scope_or_traversal(self):
         self.assertEqual(self.client.get("/api/assets/file/badscope/a.png").status_code, 404)
         self.assertIn(self.client.get("/api/assets/file/uploads/%2e%2e").status_code, (400, 404))

@@ -31,6 +31,12 @@ npm install
 npm run dev
 ```
 
+## Local Image Gen
+
+Ideogram 4.6 Dev weights `models/ideogram` ෆෝල්ඩරයේ තබා, CUDA runtime එක සකස් කළ පසු `scripts/setup_ideogram.ps1` ධාවනය කරන්න. App එකේ **Image Gen** tab එකෙන් PNG images සාදා Asset Library එකට එකතු කළ හැක. **3D Mesh Refine → Generate Grey Clay from Color** එකෙන් ලැබෙන image එක Grey Clay input එකට එක් වේ.
+
+[Ideogram 4.6 Dev model files and license](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy)
+
 ## ලේඛන
 - 📐 App සැලැස්ම: [`docs/DESIGN.md`](docs/DESIGN.md)
 - 🪟 Windows 11 install guide: [`docs/SETUP_WINDOWS11.md`](docs/SETUP_WINDOWS11.md)

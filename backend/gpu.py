@@ -9,8 +9,14 @@ model behaviour:
 
 from __future__ import annotations
 
-import shutil
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from threading import Lock
+import sys
+import os
+import amd_setup
 import subprocess
+from runtime_policy import CUDA_LOW_MIN_GIB, engine_plans, select_runtime
 import json
 
 PRESETS = {
@@ -19,7 +25,7 @@ PRESETS = {
         "model": "turbo",
         "steps": 5,
         "budget": 0.40,
-        "min_vram_gb": 6.5,
+        "min_vram_gb": CUDA_LOW_MIN_GIB,
         "description": "Budget3D-Idol-Turbo (5 steps) @ 40% tokens - fastest",
     },
     "medium": {
@@ -43,6 +49,7 @@ PRESETS = {
 PRESET_ORDER = ["low", "medium", "high"]
 
 
+@lru_cache(maxsize=1)
 def triton_available() -> bool:
     """torch.compile (--fast) needs Triton, which is not installable on Windows by default."""
     try:
@@ -52,42 +59,88 @@ def triton_available() -> bool:
         return False
 
 
-def gpu_info() -> dict:
-    """Detect NVIDIA GPU and VRAM. Never raises; returns disabled state on failure."""
-    info = {"available": False, "name": None, "vram_gb": None,
-            "recommended_preset": None, "presets": PRESETS, "order": PRESET_ORDER,
-            "triton": triton_available()}
+def vendor(name):
+    label = name.upper()
+    if "NVIDIA" in label or "GEFORCE" in label:
+        return "NVIDIA"
+    if "AMD" in label or "RADEON" in label:
+        return "AMD"
+    if "INTEL" in label:
+        return "Intel"
+    return "Other"
 
-    torch = None
+
+@lru_cache(maxsize=1)
+def adapters():
+    '''Inventory once per launch. Win32_VideoController.AdapterRAM can overflow.'''
+    rows = []
+    if sys.platform == "win32":
+        try:
+            result = subprocess.run([
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                "Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | ConvertTo-Json -Compress"
+            ], capture_output=True, timeout=5, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            devices = json.loads(result.stdout.decode("utf-8-sig"))
+            for entry in devices if isinstance(devices, list) else [devices]:
+                name = entry["Name"]
+                rows.append(dict(name=name, vendor=vendor(name), driver=entry.get("DriverVersion")))
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            pass
+    return rows
+
+
+def runtime_probe():
+    return select_runtime()[0]
+
+
+_detection_lock = Lock()
+
+
+def _probe_safely():
     try:
-        import torch  # type: ignore
-        torch = torch
-        if torch.cuda.is_available():
-            props = torch.cuda.get_device_properties(0)
-            info["available"] = True
-            info["name"] = props.name
-            info["vram_gb"] = round(props.total_memory / 1024 ** 3, 1)
+        return runtime_probe()
     except Exception:
-        pass
+        return None
 
-    if not info["available"]:
-        # Fall back to nvidia-smi so we can still advise before torch is installed.
-        smi = shutil.which("nvidia-smi")
-        if smi:
-            try:
-                out = subprocess.run(
-                    [smi, "--query-gpu=name,memory.total",
-                     "--format=csv,noheader,nounits"],
-                    capture_output=True, text=True, timeout=10)
-                name, mem = out.stdout.strip().splitlines()[0].split(", ")
-                info["available"] = True
-                info["name"] = name
-                info["vram_gb"] = round(int(mem) / 1024, 1)
-            except Exception:
-                pass
 
-    if info["available"] and info["vram_gb"] is not None:
-        info["recommended_preset"] = recommend_preset(info["vram_gb"])
+def _detect():
+    # Health and GPU requests may arrive together on first launch. Serialize
+    # cache misses, but overlap Windows inventory with the PyTorch probe.
+    with _detection_lock:
+        if sys.platform == "win32" and not adapters.cache_info().currsize:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                inventory = pool.submit(adapters)
+                active = _probe_safely()
+                return inventory.result(), active
+        return adapters(), _probe_safely()
+
+
+def gpu_info() -> dict:
+    inventory, active = _detect()
+    devices = [dict(row) for row in inventory]
+    info = dict(available=False, name=None, vram_gb=None, recommended_preset=None,
+                presets=PRESETS, order=PRESET_ORDER, triton=False, adapters=devices,
+                runtime=None, native_bf16=None, capability=None, cuda_version=None)
+    if active:
+        info.update(active)
+        info.update(available=True, runtime=active.get("runtime", "CUDA"),
+                    triton=bool(active["native_bf16"] and not active.get("external")
+                                and active["vram_gb"] >= 8.5 and triton_available()))
+        if active["native_bf16"]:
+            info["recommended_preset"] = recommend_preset(active["vram_gb"])
+        if not any(d["name"] == active["name"] for d in devices):
+            devices.append(dict(name=active["name"], vendor=vendor(active["name"]), driver=None))
+    else:
+        info["name"] = devices[0]["name"] if devices else None
+    info["amd"] = {
+        "eligible": any(amd_setup.supported(d["name"]) for d in devices),
+        "configured": bool(amd_setup.managed_python() or os.environ.get("BUDGET3D_ROCM_PYTHON")),
+        "preferred": os.environ.get("BUDGET3D_PREFER_ROCM") == "1",
+    }
+    info["engines"] = engine_plans(info)
+    if info["engines"]["budget3d"]["experimental"] and info["engines"]["budget3d"]["enabled"]:
+        info["recommended_preset"] = "low"
     return info
 
 

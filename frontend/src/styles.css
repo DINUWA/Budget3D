@@ -813,7 +813,32 @@ body,
   color: #e9d5ff;
 }
 
-/* Placeholder Card (Image Gen / Texture) */
+.image-gen-settings {
+  display: grid;
+  gap: 14px;
+}
+
+.image-gen-settings > label:not(.toggle-row) {
+  display: grid;
+  gap: 6px;
+}
+
+.image-gen-settings textarea,
+.image-gen-settings select {
+  width: 100%;
+  padding: 9px;
+  color: inherit;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font: inherit;
+}
+
+.image-gen-settings textarea {
+  resize: vertical;
+}
+
+/* Texture placeholder */
 .placeholder-panel {
   border-radius: 14px;
   border: 1px dashed rgba(167, 139, 250, 0.32);

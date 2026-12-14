@@ -1,0 +1,77 @@
+.studio-setup {
+  width: min(510px, 92vw);
+  max-height: 92vh;
+  margin: auto;
+  padding: 0;
+  background: var(--bg-panel);
+  border: 1px solid rgba(167, 139, 250, .3);
+  border-radius: 20px;
+  box-shadow: 0 24px 80px #04040bc9;
+  color: var(--text);
+  font: inherit;
+}
+.studio-setup::backdrop {
+  background: rgba(5, 6, 14, .74);
+  backdrop-filter: blur(7px);
+}
+.studio-setup header, .studio-setup footer, .setup-language, .setup-choices {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.studio-setup header {
+  padding: 20px 28px;
+  background: var(--mix-gradient-soft);
+  font-size: 15px;
+}
+.studio-setup header span {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--text);
+}
+.setup-track { background: var(--border); }
+.setup-track i { display: block; height: 3px; background: var(--mix-gradient); }
+.studio-setup section { padding: 24px 28px; }
+.studio-setup h2 { font-size: 23px; margin-bottom: 20px; outline: none; line-height: 1.45; }
+.studio-setup p, .setup-device span, .setup-choices span {
+  font-size: 13px;
+  line-height: 1.65;
+  color: #b7bdd3;
+  overflow-wrap: anywhere;
+}
+.studio-setup p { margin: 14px 0 0; }
+.setup-language { justify-content: space-between; font-size: 14px; }
+.setup-language .segmented { width: 190px; }
+.setup-device, .setup-choices button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 14px;
+  padding: 16px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.setup-device { margin-top: 20px; }
+.setup-choices button {
+  flex: 1;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+}
+.setup-choices svg { color: #c4b5fd; margin-bottom: 6px; }
+.setup-choices button[aria-pressed=true] {
+  background: var(--mix-gradient-soft);
+  border-color: #a78bfa;
+}
+.studio-setup button:focus-visible { outline: 2px solid var(--mix-cyan); outline-offset: 2px; }
+.studio-setup footer {
+  border-top: 1px solid var(--border);
+  padding: 18px 28px;
+  flex-wrap: wrap;
+}
+.studio-setup footer button:first-child { margin-right: auto; }
+.studio-setup footer .btn-cosmic { width: auto; min-width: 115px; }
+.studio-setup .setup-warning { color: var(--warn); }

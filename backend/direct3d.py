@@ -12,6 +12,9 @@ import time
 from collections import deque
 from pathlib import Path
 
+import storage_paths as storage
+from worker_process import start_worker
+
 import trellis
 
 ROOT = trellis.ROOT
@@ -52,7 +55,7 @@ def find_direct3d_dir() -> Path:
     local_dir = ROOT / "third_party/ComfyUI-Direct3D-V3"
     if (local_dir / "worker.py").is_file():
         return local_dir
-    if (DEFAULT_EXTERNAL_DIR / "worker.py").is_file():
+    if not (ROOT / "standalone.flag").exists() and (DEFAULT_EXTERNAL_DIR / "worker.py").is_file():
         return DEFAULT_EXTERNAL_DIR
     return local_dir
 
@@ -61,6 +64,8 @@ def find_models_dir(d3d_dir: Path | None = None) -> Path:
     env_models = os.environ.get("BUDGET3D_DIRECT3D_MODELS")
     if env_models:
         return Path(env_models)
+    if storage.MODELS:
+        return storage.MODELS / "Direct3D-V3"
     local_models = ROOT / "third_party/ComfyUI/models/Direct3D-V3"
     if (local_models / "model_index.json").is_file():
         return local_models
@@ -73,7 +78,7 @@ def find_python(d3d_dir: Path | None = None) -> Path:
     if env_py:
         return Path(env_py)
     base = d3d_dir or find_direct3d_dir()
-    return base / ".runtime/Scripts/python.exe"
+    return base / (".runtime/python.exe" if (base / ".runtime/python.exe").exists() else ".runtime/Scripts/python.exe")
 
 
 def _requested_stages(resolution: int, stage_mode: str) -> list[int]:
@@ -149,7 +154,7 @@ def _run_helper(
         *args,
     ]
     result_data: dict = {}
-    proc = subprocess.Popen(
+    proc = start_worker(
         cmd,
         cwd=str(ROOT),
         env=_subprocess_env(),
@@ -163,6 +168,8 @@ def _run_helper(
     )
     job._proc = proc
     try:
+        if job._cancel.is_set():
+            raise RuntimeError("cancelled")
         for line in proc.stdout:
             log_handle.write(line)
             log_handle.flush()
@@ -214,7 +221,7 @@ def run(job) -> None:
     tail: deque[str] = deque(maxlen=20)
     started = time.monotonic()
     p = job.params
-    output = Path(p.get("_output_dir", ROOT / "outputs")) / f"{job.job_id}.glb"
+    output = Path(p.get("_output_dir", storage.storage_path("outputs", ROOT / "outputs"))) / f"{job.job_id}.glb"
     log_path = output.with_suffix(".log")
 
     try:
@@ -330,7 +337,7 @@ def run(job) -> None:
             log_handle.write(f"RUN {' '.join(cmd)}\n")
             log_handle.flush()
 
-            proc = subprocess.Popen(
+            proc = start_worker(
                 cmd,
                 cwd=str(d3d_dir),
                 env=_subprocess_env(),
@@ -351,6 +358,8 @@ def run(job) -> None:
             tri_re = re.compile(r"Completed:\s+(\d+)\s+vertices,\s+(\d+)\s+triangles")
 
             try:
+                if job._cancel.is_set():
+                    return
                 for line in proc.stdout:
                     log_handle.write(line)
                     log_handle.flush()
