@@ -48,3 +48,25 @@ comfy-aimdo 0.6.0, lacked a license label. Its installed dist-info/licenses/LICE
 specifies GPLv3. Review that component alongside plyfile, autocommand, PyInstaller
 and its hook package. Check applicable exceptions, source delivery and whether
 build tools should be omitted in a future runtime rebuild.
+
+## Phase 14 preview inventory
+
+The installed Phase 13 runtime contains 278 Python metadata entries. Of these,
+one lacks a license label. The bundled comfy-aimdo 0.6.0 file under
+mesh-python/Lib/site-packages/comfy_aimdo-0.6.0.dist-info/licenses/LICENSE
+states GPL v3.0. Its SHA-256 is
+330573BAEE6BC748324BBC5F902FB2C754C6D5FC0157B9A44DAFF4F9CCE150C9.
+The inventory preserves the original metadata label and records the separate
+file path, digest and header match. A match does not establish an exception,
+source availability or clearance for this application.
+
+Before a public release, document the exact sources, modifications, notices
+and distribution method for covered components. Review the
+[ComfyUI license, especially sections 4–6](https://github.com/Comfy-Org/ComfyUI/blob/master/LICENSE)
+against the shipped revision. Check the exceptions and inclusion of the
+PyInstaller build tools separately. Review the
+[DINOv3 agreement](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md)
+for material supplied directly or through conversion and ensure the applicable
+agreement accompanies any covered distribution. Keep the optional downloads
+separate from the installed package inventory. No commercial clearance has
+been recorded for this preview.

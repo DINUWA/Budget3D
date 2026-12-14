@@ -27,7 +27,7 @@ if ((Get-FileHash -LiteralPath $index).Hash -ne
 }
 Copy-Item -LiteralPath $list.FullName -Destination "$stage\files.txt"
 Copy-Item -LiteralPath "$PSScriptRoot\windows_acceptance.ps1","$PSScriptRoot\windows_inventory.ps1","$PSScriptRoot\..\docs\PHASE14.md" -Destination $stage
-foreach ($tool in 'windows_gpu_trial.ps1','review_gpu_trials.py','gpu_trial.py') {
+foreach ($tool in 'windows_gpu_trial.ps1','review_gpu_trials.py','gpu_trial.py','review_preview.py') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $tool) -Destination $stage
 }
 $zip = Join-Path $folder 'Budget3D-Phase13-Windows-Test.zip'

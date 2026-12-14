@@ -70,6 +70,23 @@ This checks the three backend hashes, generation status, device and output
 integrity. A probe alone cannot establish generation support. Review the
 rendered output separately. Keep trial images and results local.
 
+## Review the trial evidence
+
+Copy exactly one JSON report per step into a separate evidence folder.
+Include Package, Before, Running, Repaired and Removed. Use one test machine
+and the same preserved sample for the lifecycle. Keep both GPU report folders
+intact. On the review PC, run this from the extracted kit with $python set to
+Studio's resources\studio\python\python.exe. Set $evidence to the report
+folder and $summary to a new JSON path.
+
+    & $python -I -B .\review_preview.py --reports $evidence --gtx $gtx --radeon $radeon --output $summary
+
+The reviewer checks build, order, baseline hashes, file counts and real PLY
+outputs. Missing, ambiguous or inconsistent evidence returns exit code 1.
+The reports are local observations. They do not authenticate the tester or
+prove the machine was clean. Review the machine and test records separately.
+Even a complete set only covers this internal preview.
+
 ## Release decision
 
 Outstanding evidence includes the clean Windows lifecycle, physical GTX
