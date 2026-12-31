@@ -20,6 +20,8 @@ if (-not (Test-Path -LiteralPath $TrellisPython)) {
 if ($LASTEXITCODE) { throw 'Installing CUDA PyTorch failed' }
 & $Uv pip install --python $TrellisPython --cache-dir $Cache -r backend/requirements-trellis.txt
 if ($LASTEXITCODE) { throw 'Installing TRELLIS dependencies failed' }
+& $Uv pip install --python $TrellisPython --target "$Root/.runtime-cache/vecshape-deps" --no-deps --only-binary :all: scikit-image==0.26.0 lazy-loader==0.6 imageio==2.38.2 tifffile==2026.12.12
+if ($LASTEXITCODE) { throw 'VecShape geometry dependency setup failed' }
 if (-not $RuntimeOnly) {
     & $TrellisPython -u scripts/prepare_trellis.py
     if ($LASTEXITCODE) { throw 'Preparing TRELLIS weights failed' }

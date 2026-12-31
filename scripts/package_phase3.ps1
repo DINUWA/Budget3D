@@ -20,26 +20,7 @@ if ($PublisherConfig) {
         $feed.UserInfo -or $feed.Query -or $feed.Fragment -or !$feed.Host -or
         $settings.thumbprint -notmatch '^[a-f0-9]{40}$') { throw 'Invalid publisher settings' }
 }
-$Build = "$Stage/update-$([guid]::NewGuid().ToString('N'))"
-$Patch = "$Build/payload"
-$Backend = "$Patch/resources/studio/backend"
-$UI = "$Build/ui"
-New-Item -ItemType Directory $Backend,$UI | Out-Null
-Copy-Item "$Root/backend/*.py" $Backend
-New-Item -ItemType Directory "$Patch/resources/studio/scripts" | Out-Null
-Copy-Item "$PSScriptRoot/gpu_trial.py" "$Patch/resources/studio/scripts"
-Push-Location "$Root/frontend"
-try {
-    npm.cmd run build
-    if ($LASTEXITCODE) { throw 'UI build failed' }
-    Copy-Item dist,electron,package.json $UI -Recurse
-    if ($PublisherConfig) {
-        $json = $settings | Select-Object licenseKey,updateKey,feed,thumbprint,requireLicense | ConvertTo-Json
-        [IO.File]::WriteAllText("$UI/electron/publisher.json", $json)
-    }
-    node node_modules/@electron/asar/bin/asar.js pack $UI "$Patch/resources/app.asar"
-    if ($LASTEXITCODE) { throw 'Archive build failed' }
-} finally { Pop-Location }
+$Patch = & "$PSScriptRoot/build_overlay.ps1" -Work $Stage -settings $settings
 $BaseManifest = "$Stage/base-files.txt"
 if ((Get-FileHash $BaseManifest).Hash -ne '1A005F98698FE74642A980435889306C8642DC1A602F5FC86CD1F1E7EA6730BF') {
     throw 'Expected the original Phase 2 files.txt as base-files.txt'

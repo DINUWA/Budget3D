@@ -1,0 +1,26 @@
+{
+  "architecture": {
+    "latent_dim": 64,
+    "width": 1536,
+    "heads": 24,
+    "depth": 20,
+    "mlp_ratio": 4,
+    "num_frequencies": 8,
+    "readout_eps": 1e-05,
+    "key_divisor": 3,
+    "coarse_stride": 100,
+    "fine_stride": 50
+  },
+  "latent_scale": 0.76,
+  "latent_shift": 0.0,
+  "mesh": {
+    "resolution": 512,
+    "min_resolution": 63,
+    "tiles_per_axis": 4,
+    "query_budget": 10000,
+    "spatial_bins": 6,
+    "bounds": 1.01,
+    "band_width": 0.95,
+    "iso_level": 0.0
+  }
+}

@@ -320,6 +320,17 @@ def run(options):
             stage_base[:] = [.86, .03]
             mesh = DecimateMesh.PREPARE_CLASS_CLONE(None).execute(
                 mesh, options.target_faces, {"placement_mode": "midpoint"}).result[0]
+        # Validate before UV seams split shared edges and before normals are baked.
+        from mesh_validation import validate_mesh
+        from comfy_extras.nodes_save_3d import get_mesh_batch_item
+        vertices, faces, *_ = get_mesh_batch_item(mesh, 0)
+        repaired, validation = validate_mesh(vertices.cpu().numpy(), faces.cpu().numpy())
+        if validation["faces_flipped"] or validation["degenerate_removed"]:
+            mesh.faces = torch.as_tensor(repaired, device=faces.device, dtype=faces.dtype).unsqueeze(0)
+            if mesh.face_counts is not None:
+                mesh.face_counts[0] = len(repaired)
+            mesh.normals = mesh.tangents = None
+        del vertices, faces, repaired
         # Save geometry before UV/baking, so a failed bake remains diagnosable.
         debug_dir = Path(options.output).parent / "trellis_debug"
         debug_dir.mkdir(exist_ok=True)
@@ -342,6 +353,7 @@ def run(options):
         info = {"engine": options.engine, "resolution": options.resolution, "texture_size": options.texture_size,
                 "offload": options.offload, "precision": "int8_convrot" if is_pixal else "bf16",
                 "seed": options.seed, "steps": options.steps, "remove_bg": options.remove_bg,
+                "mesh_validation": validation,
                 "raw_triangles": raw_triangles, "triangles": int(mesh.faces[0].shape[0]),
                 "smooth_normals": options.smooth_normals,
                 "clean_surface": options.clean_surface,

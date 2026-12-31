@@ -49,9 +49,10 @@ from runtime_policy import engine_plans
 import model_manager
 import pipeline as pipeline_mod
 import trellis
+import ultratex
 from export_jobs import ExportManager
 
-app = FastAPI(title="Budget3D Studio", version="0.1.0")
+app = FastAPI(title="Budget3D Studio", version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,7 +69,7 @@ EXPORTS = ExportManager(OUTPUTS_DIR / "exports")
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_MODEL_EXTS = {".glb", ".ply"}
 ALLOWED_REFINE_MESH_EXTS = {".glb", ".obj", ".ply"}
-GLB_ENGINES = (*trellis.GLB_ENGINES, "direct3d_v3")
+GLB_ENGINES = (*trellis.GLB_ENGINES, "direct3d_v3", "ultratex")
 ASSET_MEDIA_TYPES = {
     ".glb": "model/gltf-binary",
     ".ply": "application/octet-stream",
@@ -192,6 +193,8 @@ def stop_workers():
     for job in list(JOBS.values()):
         if job.params.get("engine") == "ideogram" and job.status not in ("done", "error", "cancelled"):
             ideogram.cancel_job(job)
+        elif job.params.get("engine") == "ultratex":
+            pipeline_mod.cancel_job(job)
     EXPORTS.shutdown()
 
 
@@ -219,9 +222,11 @@ def health():
         "model_directory": str(storage.MODELS) if storage.MODELS else None,
         "engines": {
             "trellis2": trellis.status(),
+            "vecshape": trellis.engine_status("vecshape"),
             "pixal3d": trellis.engine_status("pixal3d"),
             "pixal3d_multiview": trellis.engine_status("pixal3d_multiview"),
             "direct3d_v3": direct3d.status(),
+            "ultratex": ultratex.status(),
             "image_gen": image_engine,
             "image_edit": {
                 **image_engine,
@@ -274,12 +279,15 @@ def generate(
     seed: int | None = Form(None),
     mode: str = Form("product"),            # product | real
     fast: bool = Form(True),
-    engine: Literal["budget3d", "trellis2", "pixal3d", "pixal3d_multiview"] = Form("budget3d"),
+    engine: Literal["budget3d", "trellis2", "pixal3d", "pixal3d_multiview", "vecshape"] = Form("budget3d"),
+    latents: int = Form(4096),
+    guidance: float = Form(5.0, ge=0, le=15),
+    simplify: bool = Form(False),
     resolution: int = Form(1024),
     texture_size: int = Form(2048),
     offload: bool = Form(True),
     steps: int = Form(20, ge=1, le=50),
-    target_faces: int = Form(200000, ge=1000, le=500000),
+    target_faces: int = Form(200000, ge=0),  # 0 preserves the original mesh
     fov: float | None = Form(None, ge=1.0, le=170.0),
     remove_bg: bool = Form(False),
     smooth_normals: bool = Form(True),
@@ -318,7 +326,19 @@ def generate(
         }
 
     is_glb = engine in trellis.GLB_ENGINES
-    if is_glb:
+    if engine == "vecshape":
+        if latents not in (2048, 4096) or (simplify and 0 < target_faces < 10000):
+            raise HTTPException(422, "VecShape needs 2048 or 4096 latents and at least 10000 target faces.")
+        info = trellis.engine_status(engine)
+        if not info["ready"]:
+            raise HTTPException(503, "VecShape runtime or weights missing: " + ", ".join(info["missing_weights"]))
+        if remove_bg and not info["bg_removal_ready"]:
+            raise HTTPException(503, "BiRefNet is missing. Disable background removal or install BiRefNet.")
+        params = dict(engine=engine, seed=seed, steps=steps, latents=latents, guidance=guidance,
+                      target_faces=target_faces if simplify else 0, remove_bg=remove_bg, offload=True)
+    elif is_glb:
+        if 0 < target_faces < 1000:
+            raise HTTPException(422, "Use 0 for the original mesh or at least 1000 target faces.")
         allowed_res = (512, 1024) if engine == "trellis2" else (512, 1024, 1536)
         if resolution not in allowed_res or texture_size not in (1024, 2048, 4096):
             raise HTTPException(422, f"Unsupported {engine} geometry resolution or texture size")
@@ -330,7 +350,7 @@ def generate(
         params = {"engine": engine, "resolution": resolution, "texture_size": texture_size,
                   "offload": offload, "steps": steps, "target_faces": target_faces,
                   "remove_bg": remove_bg, "smooth_normals": smooth_normals,
-                  "clean_surface": clean_surface, "seed": seed}
+                  "clean_surface": clean_surface and target_faces != 0, "seed": seed}
         if fov is not None and engine != "trellis2":
             params["fov"] = fov
     elif g["vram_gb"] and not gpu_mod.can_run(g["vram_gb"], quality if quality != "custom" else "low"):
@@ -374,6 +394,49 @@ def generate(
     else:
         pipeline_mod.start_job(job)
     return {"job_id": job_id, "params": params}
+
+
+@app.post("/api/textures/generate")
+def generate_texture(
+    mesh: UploadFile = File(...),
+    image: UploadFile = File(...),
+    texture_size: int = Form(2048),
+    steps: int = Form(4, ge=1, le=25),
+    seed: int | None = Form(None, ge=0, le=2147483647),
+):
+    ext = Path(image.filename or "").suffix.lower()
+    if ext not in ALLOWED_IMAGE_EXTS or Path(mesh.filename or "").suffix.lower() != ".glb":
+        raise HTTPException(400, "Select a GLB mesh and a PNG, JPEG or WebP reference.")
+    if mesh.file.read(4) != b"glTF" or not image.file.read(1):
+        raise HTTPException(400, "Invalid GLB or empty reference image.")
+    mesh.file.seek(0)
+    image.file.seek(0)
+    if texture_size not in (1024, 2048, 4096):
+        raise HTTPException(400, "Unsupported texture size.")
+    missing = ultratex.status()["missing"]
+    if missing:
+        raise HTTPException(503, f"UltraTex is missing {missing[0]}")
+    job_id = uuid.uuid4().hex[:12]
+    job = pipeline_mod.Job(job_id, dict(engine="ultratex", texture_size=texture_size,
+                                        steps=steps, seed=random.randrange(2**31) if seed is None else seed))
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(dir=OUTPUTS_DIR, prefix=".ultratex-"))
+    try:
+        inputs = work / "input"
+        (inputs / "3d").mkdir(parents=True)
+        with (inputs / "3d/input.glb").open("wb") as target:
+            shutil.copyfileobj(mesh.file, target)
+        reference = inputs / (job_id + ext)
+        with reference.open("wb") as target:
+            shutil.copyfileobj(image.file, target)
+        JOBS[job_id] = job
+        ultratex.start_job(job, work, reference)
+    except Exception:
+        JOBS.pop(job_id, None)
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    return {"job_id": job_id}
 
 
 @app.post("/api/refine")

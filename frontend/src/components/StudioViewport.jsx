@@ -26,6 +26,7 @@ export default function StudioViewport({
 }) {
   const { t } = useLanguage();
   const [showGrid, setShowGrid] = useState(true);
+  const [faceOrientation, setFaceOrientation] = useState(false);
   const [autoRotate, setAutoRotate] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [resetTrigger, setResetTrigger] = useState(0);
@@ -85,6 +86,13 @@ export default function StudioViewport({
         {!imageViewport && <AxisGizmo ref={gizmoRef} />}
       </div>
 
+      {activeAsset?.type === "mesh" && faceOrientation && (
+        <div className="viewport-chip orientation-key" role="status">
+          Face Orientation
+          <span style={{ color: "#72aaff" }}>● Front</span>
+          <span style={{ color: "#ff7179" }}>● Back</span>
+        </div>
+      )}
       {!imageViewport && <div className="viewport-toolbar" aria-label="Viewport tools">
         <button
           type="button"
@@ -102,6 +110,17 @@ export default function StudioViewport({
         >
           <GridIcon />
         </button>
+        {activeAsset?.type === "mesh" && (
+          <button type="button" className={`tool-icon-btn ${faceOrientation ? "active" : ""}`}
+            aria-label="Face Orientation" aria-pressed={faceOrientation}
+            title="Face Orientation · Blue front faces / Red back faces"
+            onClick={() => setFaceOrientation(value => !value)}>
+            <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M2 3h15L2 17Z" fill="#579aff" />
+              <path d="M18 17H4L18 4Z" fill="#ff535f" />
+            </svg>
+          </button>
+        )}
         <button
           type="button"
           className="tool-icon-btn"
@@ -155,6 +174,7 @@ export default function StudioViewport({
         <MeshViewer
           key={activeAsset.id}
           url={assetUrl(activeAsset.url)}
+          faceOrientation={faceOrientation}
           showGrid={showGrid}
           autoRotate={autoRotate}
           resetTrigger={resetTrigger}

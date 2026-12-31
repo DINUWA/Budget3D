@@ -8,6 +8,7 @@ import { useLanguage } from "../i18n.jsx";
 export default function MeshViewer({
   url,
   showGrid = true,
+  faceOrientation = false,
   autoRotate = false,
   resetTrigger = 0,
   onCameraQuaternion,
@@ -16,6 +17,8 @@ export default function MeshViewer({
   const controlsRef = useRef(null);
   const cameraRef = useRef(null);
   const gridRef = useRef(null);
+  const orientationRef = useRef(false);
+  orientationRef.current = faceOrientation;
   const boundsSphereRef = useRef(null);
   const onQuatRef = useRef(onCameraQuaternion);
   onQuatRef.current = onCameraQuaternion;
@@ -37,7 +40,7 @@ export default function MeshViewer({
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 0.85;
     host.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -78,6 +81,25 @@ export default function MeshViewer({
       textures.forEach((texture) => texture.dispose());
     }
 
+    // Keep the original material references (including multi-material groups).
+    // Three's normal shader handles morph targets, skinning and instancing.
+    const orientation = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide, flatShading: true });
+    orientation.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "packNormalToRGB( normal )",
+        `(gl_FrontFacing ? vec3(0.18, 0.48, 1.0) : vec3(1.0, 0.21, 0.26))
+          * (0.55 + 0.45 * abs(normal.z))`
+      );
+    };
+    const originals = new Map();
+    let showingOrientation = false;
+    function setOrientation(enabled) {
+      for (const [object, material] of originals) {
+        object.material = enabled ? orientation : material;
+      }
+      showingOrientation = enabled;
+    }
+
     new GLTFLoader().load(
       url,
       ({ scene: model }) => {
@@ -86,6 +108,10 @@ export default function MeshViewer({
           return;
         }
         scene.add(model);
+        model.traverse(object => {
+          if (object.isMesh) originals.set(object, object.material);
+        });
+        setOrientation(orientationRef.current);
         const bounds = new THREE.Box3().setFromObject(model);
         grid.position.y = bounds.min.y - 0.002;
         const sphere = bounds.getBoundingSphere(new THREE.Sphere());
@@ -117,6 +143,7 @@ export default function MeshViewer({
 
     const lastQuat = new THREE.Quaternion(NaN, NaN, NaN, NaN);
     function render() {
+      if (showingOrientation !== orientationRef.current) setOrientation(orientationRef.current);
       controls.update();
       if (!lastQuat.equals(camera.quaternion)) {
         lastQuat.copy(camera.quaternion);
@@ -132,6 +159,9 @@ export default function MeshViewer({
       cancelAnimationFrame(frame);
       resize.disconnect();
       controls.dispose();
+      setOrientation(false);
+      originals.clear();
+      orientation.dispose();
       disposeModel(scene);
       environment.dispose();
       pmrem.dispose();

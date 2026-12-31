@@ -17,6 +17,7 @@ import storage_paths as storage
 from typing import Callable
 
 import direct3d
+import vecshape_engine as vec
 import pipeline as pipeline_mod
 import trellis
 
@@ -65,6 +66,14 @@ def _model_specs() -> list[dict]:
         return {"label": name, "path": directory / name,
                 "url": f"https://huggingface.co/{repo}/resolve/main/{name}"}
 
+    vec_files = [
+        {"label": source, "path": vec.MODEL_DIR / name, "size": size,
+         "url": f"https://huggingface.co/wushuang98/VecShape/resolve/91ce3b055dd3564e5db9f519e5a63195ce640050/{source}"}
+        for name, (source, size) in vec.WEIGHTS.items()
+    ]
+    if vec.dino_path() == vec.MODEL_DIR / vec.DINO:
+        vec_files.append({"label": vec.DINO, "path": vec.MODEL_DIR / vec.DINO, "size": 1217522888,
+                          "url": "https://huggingface.co/facebook/dinov2-large/resolve/main/model.safetensors"})
     dino = w_dir / "dinov3/vith16plus_lvd1689m"
     return [
         {
@@ -156,6 +165,13 @@ def _model_specs() -> list[dict]:
                     },
                 },
             ],
+        },
+        {
+            "id": "vecshape",
+            "name": "VecShape",
+            "category": "Mesh Model",
+            "description": "Single image to untextured mesh · FP16 · DINOv2 Large",
+            "files": vec_files,
         },
         {
             "id": "pixal3d",
@@ -304,7 +320,7 @@ def _find_spec(model_id: str) -> dict | None:
 
 
 # Decimal GB for a fresh download. Conversion and repacking need extra disk space.
-DOWNLOAD_GB = {"budget3d_shared": 5.8, "budget3d_idol": 1.5, "budget3d_turbo": 1.62,
+DOWNLOAD_GB = {"vecshape": 18.66, "budget3d_shared": 5.8, "budget3d_idol": 1.5, "budget3d_turbo": 1.62,
                "mesh_common": 3.26, "trellis2": 12.93, "birefnet": 0.444,
                "pixal3d": 5.59, "pixal3d_multiview": 5.59, "direct3d_v3": 7.2}
 
@@ -315,7 +331,9 @@ def _items(spec):
 
 def _present(item):
     path = item["path"]
-    return path.is_file() and path.stat().st_size > 0
+    if not path.is_file():
+        return False
+    return path.stat().st_size == item["size"] if "size" in item else path.stat().st_size > 0
 
 
 def _dependents(model_id, specs):

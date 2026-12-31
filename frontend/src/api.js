@@ -73,11 +73,18 @@ export async function startGenerate(input, params) {
   form.append("budget", params.budget);
   form.append("mode", params.mode);
   form.append("fast", params.fast);
-  for (const key of ["engine", "resolution", "texture_size", "offload", "steps", "target_faces", "remove_bg", "smooth_normals", "clean_surface"]) {
-    if (params[key] !== undefined) form.append(key, params[key]);
-  }
-  if (params.engine !== "trellis2" && params.fov !== null && params.fov !== undefined && params.fov !== "") {
-    form.append("fov", params.fov);
+  if (params.engine === "vecshape") {
+    for (const key of ["engine", "latents", "steps", "guidance", "remove_bg", "simplify"]) {
+      form.append(key, params[key]);
+    }
+    if (params.simplify) form.append("target_faces", params.target_faces);
+  } else {
+    for (const key of ["engine", "resolution", "texture_size", "offload", "steps", "target_faces", "remove_bg", "smooth_normals", "clean_surface"]) {
+      if (params[key] !== undefined) form.append(key, params[key]);
+    }
+    if (params.engine !== "trellis2" && params.fov != null && params.fov !== "") {
+      form.append("fov", params.fov);
+    }
   }
   if (params.seed !== null && params.seed !== undefined && params.seed !== "") {
     form.append("seed", params.seed);
@@ -88,6 +95,19 @@ export async function startGenerate(input, params) {
     throw new Error(typeof e.detail === "string" ? e.detail : "Generate failed");
   }
   return r.json();
+}
+
+export async function startTexture(mesh, image, settings) {
+  const form = new FormData();
+  form.append("mesh", mesh);
+  form.append("image", image);
+  for (const [key, value] of Object.entries(settings)) {
+    if (value !== "") form.append(key, value);
+  }
+  const response = await fetch(API + "/api/textures/generate", { method: "POST", body: form });
+  const result = await response.json();
+  if (!response.ok) throw new Error(Array.isArray(result.detail) ? result.detail[0].msg : result.detail);
+  return result;
 }
 
 export async function startRefine(meshFile, colorImageFile, clayImageFile, params) {

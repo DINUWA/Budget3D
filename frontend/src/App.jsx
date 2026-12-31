@@ -12,6 +12,7 @@ import {
   startGreyClay,
   startImageGenerate,
   startRefine,
+  startTexture,
   uploadAsset,
 } from "./api.js";
 import { GREY_CLAY_PROMPT } from "./constants/clayPrompt.js";
@@ -83,8 +84,9 @@ export default function App() {
     remove_bg: true,
   });
 
-  const [params, setParams] = useState({
+  const [sharedParams, setParams] = useState({
     engine: "trellis2",
+    vecshape: { latents: 4096, steps: 30, guidance: 5, target_faces: 0, remove_bg: true },
     quality: "medium",
     budget: 0.5,
     seed: "",
@@ -100,6 +102,15 @@ export default function App() {
     smooth_normals: true,
     clean_surface: true,
   });
+
+  const [meshSettings, setMeshSettings] = useState({});
+  const params = category === "mesh"
+    ? meshSettings[lastMeshEngine] ?? {
+        ...sharedParams,
+        engine: lastMeshEngine,
+        fov: lastMeshEngine === "pixal3d_multiview" ? 20 : 49.13,
+      }
+    : sharedParams;
 
   const [assets, setAssets] = useState([]);
   const [assetsLoading, setAssetsLoading] = useState(true);
@@ -164,13 +175,13 @@ export default function App() {
   }
 
   function handleSetParams(updater) {
-    setParams((prev) => {
-      const next = typeof updater === "function" ? updater(prev) : updater;
-      if (next.engine && next.engine !== "budget3d") {
-        setLastMeshEngine(next.engine);
-      }
-      return next;
-    });
+    if (category !== "mesh") return setParams(updater);
+    setMeshSettings((prev) => ({
+      ...prev,
+      [lastMeshEngine]: typeof updater === "function"
+        ? updater(prev[lastMeshEngine] ?? params)
+        : updater,
+    }));
   }
 
   function stopActiveClayJob() {
@@ -330,8 +341,10 @@ export default function App() {
     });
   }
 
+  const [textureParams, setTextureParams] = useState({ texture_size: 2048, steps: 4, seed: "" });
+  const isTexture = category === "texture";
   const isImageGen = category === "image_gen";
-  const effectiveEngine = isImageGen
+  const effectiveEngine = isTexture ? "ultratex" : isImageGen
     ? "ideogram"
     : category === "mesh_refine"
       ? "direct3d_v3"
@@ -339,7 +352,7 @@ export default function App() {
         ? "budget3d"
         : lastMeshEngine;
   const isMultiView = category === "mesh" && effectiveEngine === "pixal3d_multiview";
-  const hasInput = isImageGen
+  const hasInput = isTexture ? Boolean(file && /\.glb$/i.test(refineMeshFile?.name || "")) : isImageGen
     ? Boolean(imageParams.prompt.trim())
     : category === "mesh_refine"
       ? Boolean(refineMeshFile && (file || clayFile))
@@ -354,12 +367,21 @@ export default function App() {
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
 
     const runParams = { ...params, engine: effectiveEngine };
+    if (effectiveEngine === "vecshape") {
+      const vec = params.vecshape;
+      Object.assign(runParams, vec, {
+        simplify: vec.target_faces > 0,
+        remove_bg: vec.remove_bg && backend?.engines?.vecshape?.bg_removal_ready !== false,
+      });
+    }
     const revision = ++generationRevision.current;
     setJob({ status: "queued", progress: 0, engine: effectiveEngine });
 
     try {
       const [width, height] = imageParams.canvas.split("x").map(Number);
-      const { job_id } = isImageGen
+      const { job_id } = isTexture
+        ? await startTexture(refineMeshFile, file, textureParams)
+        : isImageGen
         ? await startImageGenerate(imageParams.prompt, width, height, imageParams.magicPrompt)
         : category === "mesh_refine"
           ? await startRefine(refineMeshFile, file, clayFile, refineParams)
@@ -444,7 +466,7 @@ export default function App() {
     try {
       const ext = asset.type === "image" ? `.${asset.format || "png"}` : ".png";
       const loadedFile = await fetchAssetAsFile(imgUrl, `${asset.name || "asset"}${ext}`);
-      if (category === "image_gen" || category === "texture") {
+      if (category === "image_gen") {
         handleSelectCategory("mesh");
       }
       if (isMultiView) {
@@ -506,8 +528,11 @@ export default function App() {
         category={category}
         params={{ ...params, engine: effectiveEngine }}
         setParams={handleSetParams}
+        onMeshEngineChange={setLastMeshEngine}
         imageParams={imageParams}
         setImageParams={setImageParams}
+        textureParams={textureParams}
+        setTextureParams={setTextureParams}
         refineParams={refineParams}
         setRefineParams={setRefineParams}
         gpu={gpu}

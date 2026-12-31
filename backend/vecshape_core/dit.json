@@ -1,0 +1,8 @@
+{
+  "latent_dim": 64,
+  "width": 3072,
+  "context_width": 1024,
+  "heads": 24,
+  "depth": 25,
+  "mlp_ratio": 4
+}

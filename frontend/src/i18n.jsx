@@ -44,9 +44,12 @@ const TRANSLATIONS = {
     // Category Settings Panel
     "placeholder.imageGen.desc":
       "The model or function for Image Generator has not been added to the app yet. This is kept as a placeholder.",
-    "placeholder.texture.desc":
-      "The model or function for Texture Generation has not been added to the app yet. This is kept as a placeholder.",
+    "texture.info":
+      "UltraTex GGUF · Match the reference to the front of the mesh. The GLB includes base color, roughness and metallic maps.",
     "engine.notReady.trellis2": "TRELLIS environment is not ready. Complete setup and reopen the app.",
+    "engine.notReady.vecshape": "VecShape runtime or weights missing.",
+    "vecshape.alpha": "Transparent images use their own alpha channel.",
+    "vecshape.memory": "Automatic memory management · One stage on GPU at a time",
     "engine.notReady.pixal3d": "pixal3d_int8_convrot.safetensors or runtime is not ready.",
     "engine.notReady.pixal3d_multiview": "pixal3d_multiview_int8_convrot.safetensors or runtime is not ready.",
     "engine.notReady.direct3d_v3":
@@ -149,9 +152,12 @@ const TRANSLATIONS = {
     // Category Settings Panel
     "placeholder.imageGen.desc":
       "Image generator සඳහා අදාළ model හෝ function තවම app එකට එකතු කර නොමැත. මෙය placeholder එකක් ලෙස තබා ඇත.",
-    "placeholder.texture.desc":
-      "Texture generation සඳහා අදාළ model හෝ function තවම app එකට එකතු කර නොමැත. මෙය placeholder එකක් ලෙස තබා ඇත.",
+    "texture.info":
+      "UltraTex GGUF · Mesh එකේ ඉදිරිපසට ගැළපෙන රූපයක් තෝරන්න. GLB එකට base color, roughness සහ metallic maps ඇතුළත් වේ.",
     "engine.notReady.trellis2": "TRELLIS environment සූදානම් නැහැ. Setup අවසන් කර app එක නැවත විවෘත කරන්න.",
+    "engine.notReady.vecshape": "VecShape runtime හෝ weights සූදානම් නැහැ.",
+    "vecshape.alpha": "විනිවිද පෙනෙන රූප සඳහා තිබෙන alpha channel එක භාවිත කරයි.",
+    "vecshape.memory": "GPU මත එකවර එක් අදියරක් පමණක් ධාවනය වේ.",
     "engine.notReady.pixal3d": "pixal3d_int8_convrot.safetensors හෝ runtime සූදානම් නැහැ.",
     "engine.notReady.pixal3d_multiview": "pixal3d_multiview_int8_convrot.safetensors හෝ runtime සූදානම් නැහැ.",
     "engine.notReady.direct3d_v3":

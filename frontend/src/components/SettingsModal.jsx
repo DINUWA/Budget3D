@@ -328,6 +328,10 @@ export default function SettingsModal({
                   <span className="prop-val">{backend?.engines?.trellis2?.ready ? "Ready" : "Not ready"}</span>
                 </div>
                 <div className="prop-row">
+                  <span className="prop-key">VecShape</span>
+                  <span className="prop-val">{backend?.engines?.vecshape?.ready ? "Ready" : "Not ready"}</span>
+                </div>
+                <div className="prop-row">
                   <span className="prop-key">Pixal3D</span>
                   <span className="prop-val">{backend?.engines?.pixal3d?.ready ? "Ready" : "Not ready"}</span>
                 </div>

@@ -1,14 +1,14 @@
 {
   "name": "budget3d-studio",
   "productName": "Budget3D Studio",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Image to 3D model (Gaussian splat) using Budget3D-Idol",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && electron .\"",
     "build": "vite build",
     "preview": "vite preview",
-    "dist": "npm run build && electron-builder"
+    "dist": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ../scripts/package_bin.ps1"
   },
   "dependencies": {
     "@mkkellogg/gaussian-splats-3d": "^0.4.6",

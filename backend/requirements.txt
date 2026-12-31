@@ -1,6 +1,7 @@
 # Budget3D Studio backend requirements
 fastapi>=0.115
 uvicorn[standard]>=0.32
+websockets>=15
 python-multipart>=0.0.12
 
 # Multi-view rendering + TSDF + photometric UV baking

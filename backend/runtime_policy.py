@@ -149,6 +149,7 @@ def engine_plans(info):
         mesh_reason = "The bundled mesh workers require native BF16 in this build."
     mesh = dict(enabled=not mesh_reason, reason=mesh_reason, force_offload=memory < 10.5)
     return {"budget3d": idol, "trellis2": dict(mesh), "pixal3d": dict(mesh),
+            "vecshape": dict(mesh, force_offload=True),
             "pixal3d_multiview": dict(mesh), "direct3d_v3": dict(mesh, force_offload=False)}
 
 

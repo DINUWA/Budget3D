@@ -26,6 +26,7 @@ try {
 } finally { Pop-Location }
 New-Item -ItemType Directory "$Studio\backend" | Out-Null
 Copy-Item backend\*.py "$Studio\backend"
+& "$PSScriptRoot/stage_vecshape.ps1" -Studio $Studio
 Copy-Item docs\BUDGET3D_RENDERER_LICENSE.txt $Studio
 New-Item -ItemType File "$Studio\standalone.flag" | Out-Null
 Copy-RuntimeTree 'Budget3D Studio\resources\studio\third_party\Budget3D'  "$Studio\third_party\Budget3D"

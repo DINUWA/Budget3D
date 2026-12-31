@@ -18,6 +18,18 @@ AI: [BudgetAny/Budget3D-Idol](https://huggingface.co/BudgetAny/Budget3D-Idol) (+
 
 ## ඉක්මන් ආරම්භය
 
+### Windows x64 offline setup 1.0.0
+
+එකම folder එකේ `Budget3D Studio Setup.exe`, `studio.bin` සහ `model.bin` තබා Setup විවෘත කරන්න. Models සමඟ install කරන්න අවම වශයෙන් 110 GiB හිස් ඉඩ ඇති drive එකක කෙටි path එකක් තෝරන්න. Setup එක SHA-256 පරීක්ෂා කර app එක සහ models දෙකම offline install කරයි. වෙනම extract කරන්න අවශ්‍ය නැහැ.
+
+`studio.bin` අනිවාර්යයි. `model.bin` නැතිනම් app එක පමණක් install කළ හැක. පසුව ගොනු තුනම එකට තබා Setup නැවත ධාවනය කිරීමෙන් models එකතු කළ හැක. Repair කිරීමේදී package එකේ නමින්ම තිබෙන model ගොනු නැවත ලියැවේ. Uninstall කළත් models සහ ඔබගේ outputs ඉතිරි වේ.
+
+Models install වෙන්නේ `resources/studio/models` තුළයි. කලින් වෙනත් model folder එකක් තෝරා ඇත්නම් Settings තුළ Default වෙත මාරු කර app එක නැවත ආරම්භ කරන්න. GPU drivers වෙනම අවශ්‍යයි.
+
+Build එක සඳහා මුල් `releases/phase2/Studio.7z` සහ `files.txt`, local weights, portable Hugging Face model cache, Ideogram runtime, UltraTex ComfyUI සහ එහි `python_embeded`, backend virtual environment සහ NSIS අවශ්‍යයි. `scripts/package_models.py` හි model ගොනු ලැයිස්තුව ඇත. UltraTex setup එක වෙනත් තැනක නම් `BUDGET3D_ULTRATEX_COMFY` සකසන්න. `frontend` folder එකේ `npm run dist` ධාවනය කරන්න. ප්‍රතිඵලය `releases/v1.0.0/` යටතේ ලැබේ. පවතින release එක overwrite නොකෙරේ.
+
+### Development
+
 ```powershell
 # 1. සම්පූර්ණ setup (එක වරක් පමණයි — විස්තර: docs\SETUP_WINDOWS11.md)
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
@@ -45,3 +57,9 @@ Ideogram 4.6 Dev weights `models/ideogram` ෆෝල්ඩරයේ තබා, C
 
 ## Licenses
 Budget3D code: MIT · Weights: Apache-2.0 · DINOv3 / FLUX.2 VAE: තමන්ගේම licenses (commercial භාවිතයට පෙර පරීක්ෂා කරන්න)
+
+### Texture Generation with UltraTex
+
+Open **Texture**, drop a GLB and a front reference (PNG, JPEG or WebP), then choose **Generate Texture**. Studio uses the first frame of an animated reference. It uses the alpha channel for cutouts and BiRefNet for opaque images. The six-view GGUF workflow generates base color, roughness and metallic textures and bakes them into a GLB in the asset library. Start with 2048 px and 4 steps. Set a seed to repeat the sampling settings.
+
+Studio starts a private local ComfyUI worker per job. It uses the existing E:/ComfyUI-Easy-Install/ComfyUI-Easy-Install/ComfyUI installation by default. To use another installation, set BUDGET3D_ULTRATEX_COMFY to the folder containing main.py and BUDGET3D_ULTRATEX_PYTHON to its Python executable before starting Studio. The installation needs the ComfyUI-GGUF and comfyui_ultratex_modular node packs, CUDA and the local models listed in backend/ultratex.py. The app does not download the weights.

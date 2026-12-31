@@ -53,7 +53,7 @@ class Job:
     def snapshot(self) -> dict:
         engine = self.params.get("engine", "budget3d")
         result_format = "ply"
-        if engine in ("trellis2", "pixal3d", "pixal3d_multiview", "direct3d_v3"):
+        if engine in ("trellis2", "pixal3d", "pixal3d_multiview", "vecshape", "direct3d_v3", "ultratex"):
             result_format = "glb"
         elif engine == "ideogram":
             result_format = "png"

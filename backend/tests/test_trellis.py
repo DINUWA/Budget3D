@@ -38,9 +38,43 @@ class TrellisApiTests(unittest.TestCase):
              patch.object(app.gpu_mod, "triton_available", return_value=False), \
              patch.object(app.trellis, "status", return_value={"ready": True}), \
              patch.object(app.trellis, "start_job") as launch:
+            field = "front" if data["engine"] == "pixal3d_multiview" else "image"
             response = self.client.post("/api/generate", data=data,
-                                        files={"image": ("test.png", io.BytesIO(b"image"), "image/png")})
+                                        files={field: ("test.png", io.BytesIO(b"image"), "image/png")})
             return response, launch
+
+    def test_custom_mesh_targets(self):
+        with patch.object(app.trellis, "engine_status", return_value={"ready": True}):
+            for engine in ("trellis2", "pixal3d", "pixal3d_multiview", "vecshape"):
+                for target in (0, 1000000, 5000000):
+                    with self.subTest(engine=engine, target=target):
+                        response, launch = self.generate(engine=engine, target_faces=target,
+                                                         simplify=bool(target), clean_surface=True)
+                        self.assertEqual(response.status_code, 200, response.text)
+                        params = launch.call_args.args[0].params
+                        self.assertEqual(params["target_faces"], target)
+                        if engine != "vecshape":
+                            self.assertEqual(params["clean_surface"], bool(target))
+                response, launch = self.generate(engine=engine, target_faces=999, simplify=True)
+                self.assertEqual(response.status_code, 422)
+                launch.assert_not_called()
+
+    def test_vecshape_job(self):
+        with patch.object(app.trellis, "engine_status", return_value={"ready": True}):
+            response, launch = self.generate(engine="vecshape", latents=2048, steps=30,
+                                             guidance=5, offload="false")
+        self.assertEqual(response.status_code, 200, response.text)
+        job = launch.call_args.args[0]
+        self.assertEqual(job.snapshot()["result_format"], "glb")
+        self.assertTrue(job.params["offload"])
+        self.assertEqual(job.params["target_faces"], 0)
+        self.assertNotIn("texture_size", job.params)
+
+    def test_vecshape_invalid_settings(self):
+        for opts in (dict(latents=1024), dict(guidance=16), dict(simplify="true", target_faces=9000)):
+            response, launch = self.generate(engine="vecshape", **opts)
+            self.assertEqual(response.status_code, 422)
+            launch.assert_not_called()
 
     def test_requested_settings_and_worker_routing(self):
         response, launch = self.generate()

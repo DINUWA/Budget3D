@@ -3,7 +3,7 @@ import { MeshCubeIcon } from "./Icons.jsx";
 import { useLanguage } from "../i18n.jsx";
 import { isAssetDragEvent, resolveDroppedMeshFile } from "../utils/assetDrop.js";
 
-export default function MeshDropZone({ file, onFile, onClear }) {
+export default function MeshDropZone({ file, onFile, onClear, glbOnly = false }) {
   const { t } = useLanguage();
   const [over, setOver] = useState(false);
   const [dropError, setDropError] = useState("");
@@ -58,7 +58,7 @@ export default function MeshDropZone({ file, onFile, onClear }) {
         <input
           ref={inputRef}
           type="file"
-          accept=".glb,.obj,.ply"
+          accept={glbOnly ? ".glb" : ".glb,.obj,.ply"}
           hidden
           onChange={(e) => {
             handlePickedFiles(e.target.files);
@@ -114,9 +114,9 @@ export default function MeshDropZone({ file, onFile, onClear }) {
             <div className="dz-icon-box" style={{ width: 38, height: 38 }}>
               <MeshCubeIcon />
             </div>
-            <div className="dz-title">Upload or Drop Coarse Mesh</div>
+            <div className="dz-title">{glbOnly ? "Upload or Drop GLB" : "Upload or Drop Coarse Mesh"}</div>
             <div className="dz-sub">
-              GLB · OBJ · PLY (triangles)<br />
+              {glbOnly ? "GLB" : "GLB · OBJ · PLY (triangles)"}<br />
               {t("dropzone.dragHint")}
             </div>
           </div>

@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
 $Resources = Join-Path $Root 'Budget3D Studio\resources'
-$Stage = Join-Path $Root '.runtime-cache\portable-app'
+$Stage = Join-Path $Root ('.runtime-cache\portable-app-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 Copy-Item -LiteralPath frontend/dist -Destination $Stage -Recurse -Force
 Copy-Item -LiteralPath frontend/electron -Destination $Stage -Recurse -Force
@@ -16,7 +16,9 @@ if (-not (Test-Path -LiteralPath "$Archive.before-trellis")) {
     Copy-Item -LiteralPath $Archive -Destination "$Archive.before-trellis"
 }
 Copy-Item -LiteralPath $NewArchive -Destination $Archive -Force
-foreach ($Name in @('app.py', 'pipeline.py', 'trellis.py', 'trellis_worker.py', 'direct3d.py', 'direct3d_helper.py', 'ideogram.py', 'ideogram_worker.py', 'model_manager.py', 'model_transfer.py', 'storage_paths.py')) {
+& "$PSScriptRoot/stage_vecshape.ps1" -Studio "$Resources/studio"
+Copy-Item -LiteralPath "$Root/backend/mesh_validation.py" -Destination "$Resources/studio/backend" -Force
+foreach ($Name in @('vecshape_engine.py', 'vecshape_worker.py', 'app.py', 'pipeline.py', 'ultratex.py', 'worker_process.py', 'runtime_policy.py', 'gpu.py', 'amd_setup.py', 'ply_transform.py', 'managed_sample.py', 'sequential_sample.py', 'trellis.py', 'trellis_worker.py', 'direct3d.py', 'direct3d_helper.py', 'ideogram.py', 'ideogram_worker.py', 'model_manager.py', 'model_transfer.py', 'storage_paths.py')) {
     $Destination = Join-Path $Resources "studio\backend\$Name"
     if ((Test-Path -LiteralPath $Destination) -and -not (Test-Path -LiteralPath "$Destination.before-trellis")) {
         Copy-Item -LiteralPath $Destination -Destination "$Destination.before-trellis"

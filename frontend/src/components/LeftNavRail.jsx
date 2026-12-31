@@ -13,7 +13,7 @@ const CATEGORIES = [
   { id: "mesh", label: "Mesh Model", icon: MeshCubeIcon, placeholder: false },
   { id: "gsplat", label: "3DGS Model", icon: SplatOrbIcon, placeholder: false },
   { id: "mesh_refine", label: "3D Mesh Refine", icon: MeshRefineIcon, placeholder: false },
-  { id: "texture", label: "Texture", icon: TextureIcon, placeholder: true },
+  { id: "texture", label: "Texture", icon: TextureIcon, placeholder: false },
 ];
 
 export default function LeftNavRail({ category, onSelectCategory, backendOk, onOpenSystem }) {

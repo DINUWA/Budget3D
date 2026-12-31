@@ -1,4 +1,4 @@
-"""Launch TRELLIS.2 / Pixal3D in its own environment, sharing Budget3D's GPU queue."""
+"""Launch TRELLIS.2 / Pixal3D / VecShape in its own environment, sharing Budget3D's GPU queue."""
 import json
 import os
 import subprocess
@@ -7,12 +7,13 @@ from collections import deque
 from pathlib import Path
 
 import storage_paths as storage
+import vecshape_engine
 from worker_process import start_worker
 
 ROOT = Path(os.environ.get("BUDGET3D_TRELLIS_ROOT", Path(__file__).resolve().parents[1]))
 PYTHON = ROOT / ("mesh-python/python.exe" if (ROOT / "standalone.flag").exists() else "backend/.venv-trellis/Scripts/python.exe")
 MODELS = storage.mesh_models(ROOT)
-GLB_ENGINES = ("trellis2", "pixal3d", "pixal3d_multiview")
+GLB_ENGINES = ("trellis2", "pixal3d", "pixal3d_multiview", "vecshape")
 
 COMMON_WEIGHTS = [
     "vae/budget3d_trellis_shape_vae.safetensors",
@@ -37,6 +38,8 @@ BIREFNET_WEIGHT = "background_removal/birefnet.safetensors"
 
 
 def engine_status(engine="trellis2"):
+    if engine == "vecshape":
+        return vecshape_engine.status(PYTHON)
     weights = ENGINE_WEIGHTS.get(engine)
     if weights is None:
         raise ValueError(f"Unknown engine: {engine}")
@@ -89,22 +92,29 @@ def run(job):
         p = job.params
         engine = p.get("engine", "trellis2")
         output.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [str(PYTHON), "-u", "-X", "utf8", "-X", "faulthandler", str(ROOT / "backend/trellis_worker.py"),
-               "--engine", engine, "--output", str(output),
-               "--resolution", str(p["resolution"]), "--texture-size", str(p["texture_size"]),
-               "--seed", str(p["seed"]), "--steps", str(p["steps"]),
-               "--target-faces", str(p["target_faces"]), "--offload" if p["offload"] else "--no-offload",
-               "--remove-bg" if p.get("remove_bg", False) else "--no-remove-bg",
-               "--smooth-normals" if p.get("smooth_normals", True) else "--no-smooth-normals",
-               "--clean-surface" if p.get("clean_surface", True) else "--no-clean-surface"]
-        if p.get("fov") is not None:
-            cmd += ["--fov", str(p["fov"])]
-        if engine == "pixal3d_multiview":
-            for view, path in p.get("view_paths", {}).items():
-                if path:
-                    cmd += [f"--{view}", path]
+        if engine == "vecshape":
+            cmd = [str(PYTHON), "-B", "-u", "-X", "utf8", str(ROOT / "backend/vecshape_worker.py"),
+                   "--image", p["image_path"], "--output", str(output),
+                   "--seed", str(p["seed"]), "--steps", str(p["steps"]),
+                   "--target-faces", str(p["target_faces"]), "--latents", str(p["latents"]),
+                   "--guidance", str(p["guidance"]), "--remove-bg" if p["remove_bg"] else "--no-remove-bg"]
         else:
-            cmd += ["--image", p["image_path"]]
+            cmd = [str(PYTHON), "-u", "-X", "utf8", "-X", "faulthandler", str(ROOT / "backend/trellis_worker.py"),
+                   "--engine", engine, "--output", str(output),
+                   "--resolution", str(p["resolution"]), "--texture-size", str(p["texture_size"]),
+                   "--seed", str(p["seed"]), "--steps", str(p["steps"]),
+                   "--target-faces", str(p["target_faces"]), "--offload" if p["offload"] else "--no-offload",
+                   "--remove-bg" if p.get("remove_bg", False) else "--no-remove-bg",
+                   "--smooth-normals" if p.get("smooth_normals", True) else "--no-smooth-normals",
+                   "--clean-surface" if p.get("clean_surface", True) else "--no-clean-surface"]
+            if p.get("fov") is not None:
+                cmd += ["--fov", str(p["fov"])]
+            if engine == "pixal3d_multiview":
+                for view, path in p.get("view_paths", {}).items():
+                    if path:
+                        cmd += [f"--{view}", path]
+            else:
+                cmd += ["--image", p["image_path"]]
         env = {**os.environ, "PYTHONNOUSERSITE": "1", "PYTHONPATH": "", "HF_HUB_OFFLINE": "1"}
         job.status = "preprocessing"
         with log.open("w", encoding="utf-8") as handle:
@@ -131,7 +141,12 @@ def run(job):
         if job._cancel.is_set():
             return
         if code != 0 or not output.exists():
-            raise RuntimeError(worker_failure(code, tail, log))
+            detail = worker_failure(code, tail, log)
+            if engine == "vecshape":
+                detail = detail.replace("TRELLIS failed", "VecShape failed")
+                if "out of memory" in detail.lower():
+                    detail = "GPU memory exhausted. Close other GPU apps and retry.\n" + detail
+            raise RuntimeError(detail)
         job.output_path = output
         job.progress = 1
         job.status = "done"

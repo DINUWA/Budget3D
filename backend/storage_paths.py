@@ -13,6 +13,8 @@ def storage_path(relative, legacy):
 
 MODEL_OVERRIDE = os.environ.get("BUDGET3D_MODELS_DIR")
 MODELS = Path(MODEL_OVERRIDE).expanduser().resolve() if MODEL_OVERRIDE else (DATA / "models" if CUSTOM else None)
+if not MODEL_OVERRIDE and (RUNTIME / "standalone.flag").is_file() and (RUNTIME / "models").is_dir():
+    MODELS = RUNTIME / "models"
 
 
 def mesh_models(root):
