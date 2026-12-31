@@ -233,7 +233,8 @@ Budget3D/
 
 ## Licenses & Attribution
 
-- **Budget3D Studio source code**: MIT License
-- **Budget3D-Idol / Idol-Turbo weights**: Apache-2.0 ([BudgetAny/Budget3D-Idol](https://huggingface.co/BudgetAny/Budget3D-Idol))
-- **VecShape**: Attribution, license, and source revisions are recorded in `backend/vecshape_core/LICENSE`, `NOTICE`, and `__init__.py`
-- **Third-party components & model weights**: ComfyUI (GPLv3), DINOv2 / DINOv3, FLUX.2 VAE, TRELLIS.2, Pixal3D, Direct3D-V3, Ideogram 4.6 Dev, and UltraTex are governed by their respective upstream licenses. Review [`docs/REDISTRIBUTION.md`](docs/REDISTRIBUTION.md) carefully before commercial distribution.
+- **Budget3D Studio source code**: [MIT License](LICENSE)
+- **Third-party code & model weights**: See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`docs/REDISTRIBUTION.md`](docs/REDISTRIBUTION.md)
+  - **Budget3D-Idol / Idol-Turbo weights**: Apache-2.0 ([BudgetAny/Budget3D-Idol](https://huggingface.co/BudgetAny/Budget3D-Idol))
+  - **VecShape**: Attribution, license, and source revisions are recorded in `backend/vecshape_core/LICENSE`, `NOTICE`, and `__init__.py`
+  - **Before releasing compiled binaries or bundled model weights**: Although this source repository is public under MIT, you must comply with upstream licenses for third-party components and weights — notably **ComfyUI** (**GPLv3**), **`comfy-aimdo`** (**GPLv3**), and **DINOv3** (custom license with use restrictions and agreement delivery requirements), as well as FLUX.2 VAE, TRELLIS.2, Pixal3D, Direct3D-V3, Ideogram 4.6 Dev, and UltraTex.
