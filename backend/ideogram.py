@@ -7,14 +7,15 @@ import threading
 from collections import deque
 from pathlib import Path
 
+import runtime_env
 import storage_paths as storage
 from pipeline import GPU_LOCK
 
 ROOT = Path(os.environ.get("BUDGET3D_TRELLIS_ROOT", storage.RUNTIME))
 COMFY = ROOT / "third_party/ComfyUI-Ideogram"
 WORKER = Path(__file__).resolve().parent / "ideogram_worker.py"
-PYTHON = ROOT / ("mesh-python/python.exe" if (ROOT / "standalone.flag").exists()
-                 else "backend/.venv-trellis/Scripts/python.exe")
+PYTHON = runtime_env.worker_python(
+    ROOT, ROOT / "mesh-python/python.exe", ROOT / "backend/.venv-trellis/Scripts/python.exe")
 FILENAMES = {
     "encoder": ("text_encoders", "qwen3vl_8b_int8_convrot.safetensors"),
     "diffusion": ("diffusion_models", "ideogram_4.6_int8_convrot.safetensors"),

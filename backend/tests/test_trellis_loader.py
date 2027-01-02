@@ -1,4 +1,4 @@
-"""Run with backend/.venv-trellis/Scripts/python.exe."""
+"""Run with the shared runtime (backend/.venv-shared/Scripts/python.exe)."""
 from pathlib import Path
 import sys
 import tempfile

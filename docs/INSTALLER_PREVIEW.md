@@ -23,9 +23,10 @@ Mesh engines require separate model downloads.
 
 Use PowerShell 7 from the checkout root with Node, npm ci in frontend,
 electron-builder's cached NSIS 3.0.4.1 compiler and the local portable
-Budget3D Studio/resources/studio tree. Prepare the backend/.venv-trellis
+Budget3D Studio/resources/studio tree. Prepare the shared backend/.venv-shared
 environment, third_party/ComfyUI and a Direct3D-V3 checkout with .runtime
-and its compiled CUDA extension. Both venv base interpreters must exist.
+and its compiled CUDA extension. The shared runtime is staged once as
+studio/python for the API and every built-in worker.
 
     ./scripts/stage_preview.ps1 -Direct 'C:\path\to\ComfyUI-Direct3D-V3'
     ./scripts/test_installer.ps1

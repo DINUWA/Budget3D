@@ -268,7 +268,7 @@ def run(job) -> None:
                 "is not ready. Enable/install BiRefNet in Settings -> Model Management, or upload a transparent PNG."
             )
         if clean_coarse and not helper_available:
-            raise RuntimeError("Coarse mesh cleanup requires Budget3D's TRELLIS helper runtime (.venv-trellis).")
+            raise RuntimeError("Coarse mesh cleanup requires Budget3D's shared mesh runtime.")
 
         job.status = "preprocessing"
         job.progress = 0.02
@@ -280,7 +280,7 @@ def run(job) -> None:
             worker_image = image_path
             worker_coarse = coarse_path
 
-            # Step 1: Optional BiRefNet alpha cutout / coarse solid remesh via .venv-trellis
+            # Step 1: Optional BiRefNet alpha cutout / coarse solid remesh via the shared runtime
             if needs_bg_helper or clean_coarse:
                 prep_args = ["prep"]
                 if needs_bg_helper:

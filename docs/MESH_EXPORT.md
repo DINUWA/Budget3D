@@ -14,7 +14,7 @@ The triangle target is an upper target, not an instruction to subdivide a sparse
 Use the existing CUDA PyTorch environment and install the backend requirements:
 
 ```powershell
-backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+backend\.venv-shared\Scripts\python.exe -m pip install -r backend\requirements-shared.txt
 backend\run_dev.bat
 ```
 
@@ -22,7 +22,7 @@ No gsplat, SuGaR, COLMAP, CUDA compiler, Blender or WSL installation is required
 The rasterizer is adapted from BudgetAny's MIT implementation (license in
 `BUDGET3D_RENDERER_LICENSE.txt`). Mesh computation runs in a separate process
 using the same Python interpreter as the development/portable backend. Frozen
-builds use the project's `backend/.venv` interpreter, like model generation,
+builds use the shared `backend/.venv-shared` interpreter, like model generation,
 and bundle the three mesh worker scripts via `backend.spec`.
 
 ## Pipeline

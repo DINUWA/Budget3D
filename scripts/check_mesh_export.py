@@ -1,6 +1,6 @@
 """GPU integration check through the actual FastAPI export lifecycle.
 
-Usage: backend/.venv/Scripts/python.exe scripts/check_mesh_export.py
+Usage: backend/.venv-shared/Scripts/python.exe scripts/check_mesh_export.py
 Requires the existing outputs/avocado_test.ply fixture (or --source another.ply).
 """
 import argparse

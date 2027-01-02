@@ -1,8 +1,9 @@
 # Microsoft TRELLIS.2 in Budget3D Studio
 
-The app can run TRELLIS locally in a separate Python environment, using native
-ComfyUI model loading, sampling, CPU offloading and mesh/texture decoding. The
-ComfyUI browser/node editor is not launched. No image is sent to a remote service.
+The app runs TRELLIS locally inside its isolated worker process, using the
+shared Python runtime for native ComfyUI model loading, sampling, CPU offloading
+and mesh/texture decoding. The ComfyUI browser/node editor is not launched. No
+image is sent to a remote service.
 
 ## Setup
 
@@ -12,15 +13,16 @@ Keep the original Hugging Face checkout at `TRELLIS.2/`. Run:
 scripts\setup_trellis.ps1
 ```
 
-This prepares `backend/.venv-trellis`, downloads the missing DINO image encoder
-and structure decoder, and streams copies of the existing checkpoint tensors
-into native loader bundles under `third_party/ComfyUI/models`. Original weights
-are not changed. The initial integration uses BF16, not INT8. Allow approximately
-20 GB of additional space for the runtime, model bundles and downloads.
+This reuses (or prepares) the shared runtime `backend/.venv-shared`, downloads
+the missing DINO image encoder and structure decoder, and streams copies of the
+existing checkpoint tensors into native loader bundles under
+`third_party/ComfyUI/models`. Original weights are not changed. The initial
+integration uses BF16, not INT8. Allow approximately 20 GB of additional space
+for the model bundles and downloads.
 
 Tested ComfyUI source revision: `e9afbccc2669677076feb08e52658f129cd8c12b`.
-PyTorch: `2.9.1+cu128`. Inference requirements are in
-`backend/requirements-trellis.txt`.
+PyTorch: `2.9.1+cu128`. Shared runtime requirements, including the ComfyUI
+worker dependencies, are in `backend/requirements-shared.txt`.
 
 Checkpoint reads use safetensors 0.8+ with its `pread` backend. This avoids a
 reproduced Windows native access violation in PyTorch's mmap storage slicing.

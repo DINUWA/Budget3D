@@ -2,9 +2,9 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
 $Comfy = 'third_party/ComfyUI-Ideogram'
-$Python = 'backend/.venv-trellis/Scripts/python.exe'
+$Python = 'backend/.venv-shared/Scripts/python.exe'
 if (!(Test-Path -LiteralPath $Python)) {
-    throw 'Set up the CUDA Python runtime with scripts/setup_trellis.ps1 -RuntimeOnly first.'
+    throw 'Create the shared CUDA Python runtime with scripts/setup.ps1 -RuntimeOnly first.'
 }
 if (!(Test-Path -LiteralPath "$Comfy/main.py")) {
     git clone --depth 1 --branch v0.48.0 https://github.com/Comfy-Org/ComfyUI.git $Comfy

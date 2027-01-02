@@ -17,7 +17,7 @@ try {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
         $Links+=New-Item -ItemType Junction -Path $Path -Target $Mounts[$Path]
     }
-    & "$Root/backend/.venv/Scripts/python.exe" -B "$PSScriptRoot/offline_files.py" $Patch "$Work/overlay.txt"
+    & "$Root/backend/.venv-shared/Scripts/python.exe" -B "$PSScriptRoot/offline_files.py" $Patch "$Work/overlay.txt"
     if($LASTEXITCODE){throw 'Runtime inventory failed'}
     [IO.File]::AppendAllLines("$Work/overlay.txt",[string[]]$Names,[Text.UTF8Encoding]::new($false))
     & $Zip u -t7z -mx=1 -mmt=6 -scsUTF-8 -u- "-up1q1r2x2y2z2w2!$Work/studio.bin" $Archive "@$Work/overlay.txt"

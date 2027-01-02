@@ -31,8 +31,8 @@ if ($LASTEXITCODE) { throw 'License inventory failed' }
 & $Zip t -t7z "$Work/studio.bin"
 if ($LASTEXITCODE) { throw 'Studio integrity check failed' }
 & "$PSScriptRoot/check_bin.ps1" -Archive "$Work/studio.bin" -Patch $Patch
-& "$Root/backend/.venv/Scripts/python.exe" -B "$PSScriptRoot/package_models.py" "$Work/model.sha256"
+& "$Root/backend/.venv-shared/Scripts/python.exe" -B "$PSScriptRoot/package_models.py" "$Work/model.sha256"
 if ($LASTEXITCODE) { throw 'Model packaging failed' }
-& "$Root/backend/.venv/Scripts/python.exe" -B "$PSScriptRoot/verify_models.py" "$Dest/model.bin" (Get-Content "$Work/model.sha256")
+& "$Root/backend/.venv-shared/Scripts/python.exe" -B "$PSScriptRoot/verify_models.py" "$Dest/model.bin" (Get-Content "$Work/model.sha256")
 if ($LASTEXITCODE) { throw 'Model integrity check failed' }
 & "$PSScriptRoot/finish_offline.ps1" -Work $Work -Dest $Dest -ModelDigest (Get-Content "$Work/model.sha256")

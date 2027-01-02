@@ -35,25 +35,24 @@ git fetch --depth 1 origin 4702a7f00850e34b6e83a2170cc123c3e9570744 2>$null
 git checkout 4702a7f0 2>$null
 Pop-Location
 
-Info "Creating Python virtual environment (backend\.venv)"
+Info "Creating shared Python virtual environment (backend\.venv-shared)"
 Push-Location "$Root\backend"
-if (-not (Test-Path ".venv")) { python -m venv .venv }
-$Pip = ".\.venv\Scripts\pip.exe"
+if (-not (Test-Path ".venv-shared")) { python -m venv .venv-shared }
+$Pip = ".\.venv-shared\Scripts\pip.exe"
 
 Info "Installing PyTorch (CUDA 12.8 build) - this is large (~2.8 GB), please wait"
 # RTX 50-series (Blackwell) needs CUDA 12.8+; older cards also work with cu128.
 & $Pip install torch==2.9.1 torchvision==0.24.1 --index-url https://download.pytorch.org/whl/cu128
 
-Info "Installing backend + idol-sdk requirements"
-& $Pip install -r requirements.txt
+Info "Installing shared backend, Idol and mesh-worker requirements"
 # idol-sdk's code is imported from the checkout (IDOL_ROOT), NOT as a pip package:
 # installing it would upgrade transformers/diffusers against Budget3D's pins.
-& $Pip install plyfile
+& $Pip install -r requirements-shared.txt
 Pop-Location
 
 if (-not $RuntimeOnly) {
     Info "Downloading Budget3D weights (~1.5 GB each; script avoids the CLI's Windows console encoding bug)"
-    $Py = "$Root\backend\.venv\Scripts\python.exe"
+    $Py = "$Root\backend\.venv-shared\Scripts\python.exe"
     & $Py -X utf8 "$Root\scripts\download_weights.py"
 
     Info "Converting DINOv3 image encoder (one-time)"

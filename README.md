@@ -141,6 +141,11 @@ See [`docs/SETUP_WINDOWS11.md`](docs/SETUP_WINDOWS11.md) for full prerequisites.
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 ```
 
+All built-in engines (Budget3D Idol, TRELLIS.2, Pixal3D, VecShape, Ideogram,
+Mesh Export and the API) share one Python environment at
+`backend/.venv-shared`, defined by `backend/requirements-shared.txt`.
+Set `BUDGET3D_RUNTIME_PYTHON` to override the interpreter if needed.
+
 ### 2. Run Backend & Desktop App
 
 ```powershell
@@ -191,7 +196,7 @@ Set `BUDGET3D_DIRECT3D_DIR` if your `ComfyUI-Direct3D-V3` wrapper is located out
 ### Running Tests
 
 ```powershell
-backend\.venv\Scripts\python.exe -m unittest discover -s backend\tests -v
+backend\.venv-shared\Scripts\python.exe -m unittest discover -s backend\tests -v
 ```
 
 ---

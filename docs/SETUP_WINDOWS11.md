@@ -39,7 +39,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 
 1. Budget3D GitHub repo එක clone කරයි (`third_party/Budget3D`)
 2. idol-sdk clone කරයි (`third_party/idol-sdk`)
-3. Python virtual environment එකක් හදයි (`backend/.venv`)
+3. සියලුම engines සඳහා පොදු Python virtual environment එකක් හදයි (`backend/.venv-shared`)
 4. PyTorch CUDA build + requirements install කරයි
 5. Budget3D-Idol / Idol-Turbo weights download කරයි (Hugging Face වෙතින්, ~1.5 GB each)
 6. DINOv3 encoder එක convert කරයි (එක වරක් පමණයි)

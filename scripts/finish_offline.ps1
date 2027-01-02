@@ -9,9 +9,9 @@ $Dest=(Resolve-Path -LiteralPath $Dest).Path
 if ($ModelDigest -notmatch '^[a-f0-9]{64}$') {throw 'Expected model SHA-256'}
 $App="$Work\studio.bin"
 $Models="$Dest\model.bin"
-& "$Root/backend/.venv/Scripts/python.exe" -B "$PSScriptRoot/offline_manifest.py" $Zip $App $Models $Work
+& "$Root/backend/.venv-shared/Scripts/python.exe" -B "$PSScriptRoot/offline_manifest.py" $Zip $App $Models $Work
 if($LASTEXITCODE){throw 'Offline manifest failed'}
-& "$Root/backend/.venv/Scripts/python.exe" -B "$PSScriptRoot/check_offline_models.py" $Work $Models
+& "$Root/backend/.venv-shared/Scripts/python.exe" -B "$PSScriptRoot/check_offline_models.py" $Work $Models
 if($LASTEXITCODE){throw 'Model discovery check failed'}
 $Sizes=Get-Content -Raw "$Work/sizes.json" | ConvertFrom-Json
 $Digest=(Get-FileHash -LiteralPath $App).Hash

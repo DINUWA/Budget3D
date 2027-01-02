@@ -8,8 +8,9 @@ or set a triangle target to simplify before export.
 
 ## Local setup
 
-The engine shares the TRELLIS Python runtime and CUDA GPU queue. On a
-fresh development checkout use `scripts/setup_trellis.ps1 -RuntimeOnly`.
+The engine uses the shared Python runtime (`backend/.venv-shared`) and CUDA GPU
+queue. On a fresh development checkout run `scripts/setup.ps1 -RuntimeOnly`,
+then `scripts/setup_trellis.ps1 -RuntimeOnly`.
 The geometry libraries live in `.runtime-cache/vecshape-deps`. No model
 download runs during inference.
 

@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve()          # …/Budget3D/backend
-VENV = ROOT / ".venv"
+VENV = ROOT / ".venv-shared"
 
 block_cipher = None
 

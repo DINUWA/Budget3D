@@ -10,7 +10,7 @@ $ErrorActionPreference = "Stop"
 $Root     = Split-Path $PSScriptRoot -Parent
 $Backend  = Join-Path $Root "backend"
 $Frontend = Join-Path $Root "frontend"
-$Venv     = Join-Path $Backend ".venv"
+$Venv     = Join-Path $Backend ".venv-shared"
 $Python   = Join-Path $Venv "Scripts\python.exe"
 $PyInst   = Join-Path $Venv "Scripts\pyinstaller.exe"
 

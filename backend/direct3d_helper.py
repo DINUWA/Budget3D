@@ -1,4 +1,4 @@
-"""Helper running in Budget3D's .venv-trellis for BiRefNet cutout, coarse remesh, and decimate/normals."""
+"""Helper running in Budget3D's shared runtime for BiRefNet cutout, coarse remesh, and decimate/normals."""
 from __future__ import annotations
 
 import argparse
