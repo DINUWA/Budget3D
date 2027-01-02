@@ -184,12 +184,17 @@ def _run(job, work, reference):
             return
         job.status, job.progress = "preprocessing", .04
         staged = _execute(job, work, reference)
-        output = storage.OUTPUTS / f"{job.job_id}.glb"
+        output_dir = Path(job.params.get("_output_dir", storage.OUTPUTS))
+        uploads_dir = Path(job.params.get("_uploads_dir", storage.UPLOADS))
+        output_dir.mkdir(parents=True, exist_ok=True)
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        output = output_dir / f"{job.job_id}.glb"
         with job._publish:
             if job._cancel.is_set():
                 return
-            shutil.move(reference, storage.UPLOADS / reference.name)
-            output.with_suffix(".json").write_text(json.dumps(job.params), encoding="utf-8")
+            shutil.move(reference, uploads_dir / reference.name)
+            meta = {k: v for k, v in job.params.items() if not k.startswith("_")}
+            output.with_suffix(".json").write_text(json.dumps(meta), encoding="utf-8")
             staged.replace(output)
             job.output_path = output
             job.status, job.progress = "done", 1.

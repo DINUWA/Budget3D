@@ -1,19 +1,24 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   cancelJob,
+  createProject,
   deleteAsset,
+  deleteProject,
   fetchAssetAsFile,
   getGpu,
   getHealth,
   greyClayResult,
   jobStatus,
   listAssets,
+  listProjects,
+  renameProject,
   startGenerate,
   startGreyClay,
   startImageGenerate,
   startRefine,
   startTexture,
   uploadAsset,
+  uploadAssetThumbnail,
 } from "./api.js";
 import { GREY_CLAY_PROMPT } from "./constants/clayPrompt.js";
 import { useLanguage } from "./i18n.jsx";
@@ -22,6 +27,7 @@ import CategorySettingsPanel from "./components/CategorySettingsPanel.jsx";
 import StudioViewport from "./components/StudioViewport.jsx";
 import SaveToPcBar from "./components/SaveToPcBar.jsx";
 import AssetLibrary from "./components/AssetLibrary.jsx";
+import ProjectModal from "./components/ProjectModal.jsx";
 import SettingsModal from "./components/SettingsModal.jsx";
 
 const STAGE_KEYS = {
@@ -36,12 +42,30 @@ const STAGE_KEYS = {
 
 const EMPTY_VIEWS = { front: null, left: null, back: null, right: null };
 const FAVORITES_KEY = "budget3d_asset_favorites_v1";
+const ACTIVE_PROJECT_KEY = "budget3d_active_project_v1";
 
 function loadFavorites() {
   try {
     return JSON.parse(localStorage.getItem(FAVORITES_KEY) || "{}") || {};
   } catch {
     return {};
+  }
+}
+
+function loadActiveProjectId() {
+  try {
+    return localStorage.getItem(ACTIVE_PROJECT_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveActiveProjectId(id) {
+  try {
+    if (id) localStorage.setItem(ACTIVE_PROJECT_KEY, id);
+    else localStorage.removeItem(ACTIVE_PROJECT_KEY);
+  } catch {
+    /* ignore storage quota */
   }
 }
 
@@ -112,10 +136,18 @@ export default function App() {
       }
     : sharedParams;
 
+  const [projects, setProjects] = useState([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [activeProjectId, setActiveProjectId] = useState(loadActiveProjectId);
+  const [showProjectsView, setShowProjectsView] = useState(false);
+  const [projectModal, setProjectModal] = useState(null); // { mode: "create"|"rename", project? }
+
   const [assets, setAssets] = useState([]);
-  const [assetsLoading, setAssetsLoading] = useState(true);
+  const [assetsLoading, setAssetsLoading] = useState(false);
   const [activeAsset, setActiveAsset] = useState(null);
   const [favorites, setFavorites] = useState(loadFavorites);
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) || null;
 
   const [job, setJob] = useState(null);
   const [error, setError] = useState(null);
@@ -125,10 +157,15 @@ export default function App() {
   const generationRevision = useRef(0);
   const didInitQualityRef = useRef(false);
 
-  const refreshAssets = useCallback(async (selectId = null) => {
+  const refreshAssets = useCallback(async (projectId, selectId = null) => {
+    if (!projectId) {
+      setAssets([]);
+      setAssetsLoading(false);
+      return;
+    }
     setAssetsLoading(true);
     try {
-      const items = await listAssets();
+      const items = await listAssets(projectId);
       setAssets(items);
       if (selectId) {
         const found = items.find((a) => a.id === selectId || a.job_id === selectId);
@@ -138,6 +175,27 @@ export default function App() {
       /* backend may be starting */
     } finally {
       setAssetsLoading(false);
+    }
+  }, []);
+
+  const refreshProjects = useCallback(async (preferredId = null) => {
+    setProjectsLoading(true);
+    try {
+      const items = await listProjects();
+      setProjects(items);
+      const savedId = preferredId !== null ? preferredId : loadActiveProjectId();
+      if (savedId && items.some((p) => p.id === savedId)) {
+        setActiveProjectId(savedId);
+        saveActiveProjectId(savedId);
+      } else {
+        setActiveProjectId(null);
+        saveActiveProjectId(null);
+        setAssets([]);
+      }
+    } catch {
+      /* backend may be starting */
+    } finally {
+      setProjectsLoading(false);
     }
   }, []);
 
@@ -158,12 +216,18 @@ export default function App() {
 
   useEffect(() => {
     refreshHealth();
-    refreshAssets();
+    refreshProjects();
     return () => {
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
       if (clayPollTimerRef.current) clearInterval(clayPollTimerRef.current);
     };
-  }, [refreshHealth, refreshAssets]);
+  }, [refreshHealth, refreshProjects]);
+
+  useEffect(() => {
+    if (activeProjectId && projects.some((p) => p.id === activeProjectId)) {
+      refreshAssets(activeProjectId);
+    }
+  }, [activeProjectId, projects.length, refreshAssets]);
 
   function handleSelectCategory(nextCategory) {
     setCategory(nextCategory);
@@ -242,6 +306,7 @@ export default function App() {
 
   async function handleGenerateGreyClay() {
     if (!file || clayGenerating) return;
+    const projectId = activeProject?.id || null;
     const revision = clayInputRevision.current;
     stopActiveClayJob();
     setClayGenerating(true);
@@ -249,7 +314,7 @@ export default function App() {
     setClayJob({ status: "queued", progress: 0 });
     try {
       const prompt = backend?.engines?.image_edit?.prompt || GREY_CLAY_PROMPT;
-      const { job_id } = await startGreyClay(file, prompt, clayMagicPrompt);
+      const { job_id } = await startGreyClay(file, prompt, clayMagicPrompt, projectId);
       if (revision !== clayInputRevision.current) {
         await cancelJob(job_id).catch(() => {});
         return;
@@ -271,6 +336,10 @@ export default function App() {
             setClayGenerating(false);
             setClayJob(null);
             selectClayFile(generatedFile);
+            if (projectId) {
+              refreshAssets(projectId);
+              refreshProjects(projectId);
+            }
           } else if (s.status === "cancelled") {
             clearInterval(clayPollTimerRef.current);
             clayPollTimerRef.current = null;
@@ -362,10 +431,15 @@ export default function App() {
   const isGenerating = Boolean(job && !["done", "error", "cancelled"].includes(job.status));
 
   async function onGenerate() {
+    if (!activeProject) {
+      setProjectModal({ mode: "create" });
+      return;
+    }
     if (!hasInput || isGenerating || clayGenerating) return;
     setError(null);
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
 
+    const projectId = activeProject.id;
     const runParams = { ...params, engine: effectiveEngine };
     if (effectiveEngine === "vecshape") {
       const vec = params.vecshape;
@@ -380,12 +454,12 @@ export default function App() {
     try {
       const [width, height] = imageParams.canvas.split("x").map(Number);
       const { job_id } = isTexture
-        ? await startTexture(refineMeshFile, file, textureParams)
+        ? await startTexture(refineMeshFile, file, textureParams, projectId)
         : isImageGen
-        ? await startImageGenerate(imageParams.prompt, width, height, imageParams.magicPrompt)
+        ? await startImageGenerate(imageParams.prompt, width, height, imageParams.magicPrompt, projectId)
         : category === "mesh_refine"
-          ? await startRefine(refineMeshFile, file, clayFile, refineParams)
-          : await startGenerate(isMultiView ? multiFiles : file, runParams);
+          ? await startRefine(refineMeshFile, file, clayFile, refineParams, projectId)
+          : await startGenerate(isMultiView ? multiFiles : file, runParams, projectId);
       if (revision !== generationRevision.current) {
         await cancelJob(job_id).catch(() => {});
         return;
@@ -400,7 +474,8 @@ export default function App() {
           if (s.status === "done") {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
-            await refreshAssets(job_id);
+            await refreshAssets(projectId, job_id);
+            await refreshProjects(projectId);
           } else if (s.status === "cancelled") {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
@@ -436,15 +511,86 @@ export default function App() {
     setJob(null);
   }
 
-  async function handleUploadAssetFile(uploadFile) {
-    const created = await uploadAsset(uploadFile);
-    await refreshAssets(created?.id);
+  function handleSelectProject(projectId) {
+    setActiveProjectId(projectId);
+    saveActiveProjectId(projectId);
+    setShowProjectsView(false);
+    setActiveAsset((prev) => (prev?.project_id === projectId ? prev : null));
+    refreshAssets(projectId);
   }
 
+  async function handleSubmitProjectModal(name) {
+    if (projectModal?.mode === "rename" && projectModal.project) {
+      await renameProject(projectModal.project.id, name);
+      await refreshProjects(activeProjectId);
+      return;
+    }
+    const created = await createProject(name);
+    if (created?.id) {
+      setProjects((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      setActiveProjectId(created.id);
+      saveActiveProjectId(created.id);
+      setShowProjectsView(false);
+      setActiveAsset(null);
+      setAssets([]);
+      await refreshProjects(created.id);
+    }
+  }
+
+  async function handleDeleteProject(project) {
+    if (!project) return;
+    if (!window.confirm(t("projects.deleteConfirm", { name: project.name }))) {
+      return;
+    }
+    try {
+      await deleteProject(project.id);
+      const nextPreferred = activeProjectId === project.id ? null : activeProjectId;
+      if (activeProjectId === project.id) {
+        setActiveProjectId(null);
+        saveActiveProjectId(null);
+        setActiveAsset(null);
+        setAssets([]);
+        setShowProjectsView(true);
+      }
+      await refreshProjects(nextPreferred);
+    } catch (e) {
+      setError(e.message || "Failed to delete project");
+    }
+  }
+
+  async function handleUploadAssetFile(uploadFile) {
+    if (!activeProject) {
+      setProjectModal({ mode: "create" });
+      return;
+    }
+    const created = await uploadAsset(uploadFile, activeProject.id);
+    await refreshAssets(activeProject.id, created?.id);
+    await refreshProjects(activeProject.id);
+  }
+
+  const handleSaveAssetThumbnail = useCallback(async (asset, blob) => {
+    if (!asset || !blob) return;
+    const projectId = asset.project_id || null;
+    const res = await uploadAssetThumbnail(asset.scope, asset.filename, blob, projectId);
+    const previewUrl = res?.preview_url;
+    if (!previewUrl) return;
+    setAssets((prev) =>
+      prev.map((item) => (item.id === asset.id ? { ...item, preview_url: previewUrl } : item)),
+    );
+    setActiveAsset((prev) => (prev?.id === asset.id ? { ...prev, preview_url: previewUrl } : prev));
+    if (projectId) {
+      setProjects((prev) =>
+        prev.map((p) => (p.id === projectId && !p.thumbnail_url ? { ...p, thumbnail_url: previewUrl } : p)),
+      );
+    }
+  }, []);
+
   async function handleDeleteAsset(asset) {
-    await deleteAsset(asset.scope, asset.filename);
+    const projectId = asset.project_id || activeProject?.id || null;
+    await deleteAsset(asset.scope, asset.filename, projectId);
     setAssets((prev) => prev.filter((item) => item.id !== asset.id));
     setActiveAsset((prev) => (prev?.id === asset.id ? null : prev));
+    if (projectId) await refreshProjects(projectId);
   }
 
   function handleToggleFavorite(assetId) {
@@ -562,6 +708,8 @@ export default function App() {
         hasInput={hasInput}
         isGenerating={isGenerating}
         onGenerate={onGenerate}
+        activeProject={activeProject}
+        onOpenCreateProject={() => setProjectModal({ mode: "create" })}
       />
 
       <main className="center-workspace">
@@ -577,6 +725,7 @@ export default function App() {
             setJob(null);
           }}
           onCancelGeneration={onCancelGeneration}
+          onSaveThumbnail={handleSaveAssetThumbnail}
         />
 
         <SaveToPcBar
@@ -587,17 +736,38 @@ export default function App() {
       </main>
 
       <AssetLibrary
+        projects={projects}
+        projectsLoading={projectsLoading}
+        activeProject={activeProject}
+        showProjectsView={showProjectsView}
+        onShowProjectsView={() => setShowProjectsView(true)}
+        onSelectProject={handleSelectProject}
+        onOpenCreateProject={() => setProjectModal({ mode: "create" })}
+        onOpenRenameProject={(proj) => setProjectModal({ mode: "rename", project: proj })}
+        onDeleteProject={handleDeleteProject}
         assets={assets}
         loading={assetsLoading}
         activeAsset={activeAsset}
         onSelectAsset={setActiveAsset}
         onUploadAssetFile={handleUploadAssetFile}
         onDeleteAsset={handleDeleteAsset}
-        onRefresh={() => refreshAssets()}
+        onRefresh={() => {
+          refreshProjects(activeProjectId);
+          if (activeProjectId) refreshAssets(activeProjectId);
+        }}
         favorites={favorites}
         onToggleFavorite={handleToggleFavorite}
         onUseImageInGenerator={handleUseImageInGenerator}
         onUseMeshInRefiner={handleUseMeshInRefiner}
+        onSaveThumbnail={handleSaveAssetThumbnail}
+      />
+
+      <ProjectModal
+        open={Boolean(projectModal)}
+        mode={projectModal?.mode || "create"}
+        initialName={projectModal?.project?.name || ""}
+        onClose={() => setProjectModal(null)}
+        onSubmit={handleSubmitProjectModal}
       />
 
       <SettingsModal

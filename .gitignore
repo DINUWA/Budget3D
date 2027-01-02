@@ -1,5 +1,6 @@
 # Python
 backend/.venv/
+backend/.venv-shared/
 backend/.venv-trellis/
 backend/.trellis-ready.json
 .runtime-cache/
@@ -13,6 +14,7 @@ third_party/
 # Runtime artifacts
 outputs/
 uploads/
+projects/
 
 # Node
 frontend/node_modules/

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { Viewer as SplatViewerCore, SceneFormat } from "@mkkellogg/gaussian-splats-3d";
+import { captureCanvasThumbnail } from "../utils/thumbnailRenderer.js";
 import { useLanguage } from "../i18n.jsx";
 
 /** Compute sampled bounding box/sphere and move the camera so the object fills the view. */
@@ -37,12 +38,16 @@ export default function SplatViewer({
   autoRotate = false,
   resetTrigger = 0,
   onCameraQuaternion,
+  needsThumbnail = false,
+  onThumbnailCaptured,
 }) {
   const containerRef = useRef(null);
   const viewerRef = useRef(null);
   const gridRef = useRef(null);
   const onQuatRef = useRef(onCameraQuaternion);
   onQuatRef.current = onCameraQuaternion;
+  const thumbRef = useRef({ needs: needsThumbnail, cb: onThumbnailCaptured, captured: false });
+  thumbRef.current = { ...thumbRef.current, needs: needsThumbnail, cb: onThumbnailCaptured };
   const { t } = useLanguage();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -99,6 +104,26 @@ export default function SplatViewer({
         }
         viewer.forceRenderNextFrame?.();
         syncCameraGizmo();
+        if (thumbRef.current.needs && thumbRef.current.cb && !thumbRef.current.captured) {
+          thumbRef.current.captured = true;
+          const prevGrid = grid.visible;
+          setTimeout(() => {
+            if (disposed) return;
+            const canvas = viewer.renderer?.domElement || containerRef.current?.querySelector("canvas");
+            if (!canvas) return;
+            grid.visible = false;
+            try {
+              viewer.render?.();
+            } catch {
+              /* ignore */
+            }
+            captureCanvasThumbnail(canvas).then((blob) => {
+              if (!disposed && blob) thumbRef.current.cb?.(blob);
+            });
+            grid.visible = prevGrid;
+            viewer.forceRenderNextFrame?.();
+          }, 180);
+        }
       })
       .catch((e) => {
         if (disposed) return;

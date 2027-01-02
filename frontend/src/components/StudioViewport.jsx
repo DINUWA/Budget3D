@@ -23,6 +23,7 @@ export default function StudioViewport({
   error,
   onClearError,
   onCancelGeneration,
+  onSaveThumbnail,
 }) {
   const { t } = useLanguage();
   const [showGrid, setShowGrid] = useState(true);
@@ -190,6 +191,8 @@ export default function StudioViewport({
           autoRotate={autoRotate}
           resetTrigger={resetTrigger}
           onCameraQuaternion={handleCameraQuaternion}
+          needsThumbnail={!activeAsset.preview_url && Boolean(onSaveThumbnail)}
+          onThumbnailCaptured={(blob) => onSaveThumbnail?.(activeAsset, blob)}
         />
       )}
 

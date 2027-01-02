@@ -24,3 +24,4 @@ def mesh_models(root):
 IDOL = MODELS / "budget3d" if MODELS else RUNTIME / "third_party/Budget3D/weights"
 OUTPUTS = DATA / "outputs"
 UPLOADS = DATA / "uploads"
+PROJECTS = DATA / "projects"

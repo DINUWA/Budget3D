@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import runtime_env
 import storage_paths as storage
 from worker_process import start_worker
 
@@ -187,12 +188,17 @@ def _run(job: Job):
             raise FileNotFoundError(
                 f"Checkpoint not found: {model}. Install the model in Model Management.")
 
-        out_path = storage.OUTPUTS / f"{job.job_id}.ply"
+        out_path = Path(params.get("_output_dir", storage.OUTPUTS)) / f"{job.job_id}.ply"
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
+        if getattr(sys, "frozen", False):
+            project = REPO_DIR.parent.parent
+            sampler_python = runtime_env.worker_python(
+                project, project / "backend/.venv/Scripts/python.exe")
+        else:
+            sampler_python = Path(sys.executable)
         cmd = [
-            (str(REPO_DIR.parent.parent / "backend" / ".venv" / "Scripts" / "python.exe")
-             if getattr(sys, "frozen", False) else sys.executable),
+            str(sampler_python),
             "-X", "utf8",
             "scripts/sample.py",
             "--ckpt", str(model),

@@ -11,6 +11,7 @@ import sys
 import threading
 
 import pipeline
+import runtime_env
 
 QUALITY = ("draft", "standard", "high")
 TEXTURE_SIZES = (1024, 2048, 4096)
@@ -25,7 +26,8 @@ def worker_script():
 
 def worker_python():
     if getattr(sys, "frozen", False):
-        return Path(__file__).resolve().parent.parent / "backend" / ".venv" / "Scripts" / "python.exe"
+        root = Path(__file__).resolve().parent.parent
+        return runtime_env.worker_python(root, root / "backend/.venv/Scripts/python.exe")
     return Path(sys.executable)
 
 
@@ -56,7 +58,7 @@ class ExportManager:
         self.jobs = {}
         self.lock = threading.Lock()
 
-    def start(self, source, settings):
+    def start(self, source, settings, root=None):
         source = Path(source)
         if settings.get("quality") not in QUALITY or settings.get("texture_size") not in TEXTURE_SIZES:
             raise ValueError("Invalid quality or texture size")
@@ -73,7 +75,8 @@ class ExportManager:
         for name in ("mesh_export.py", "splat_render.py", "texture_bake.py"):
             digest.update((script.parent / name).read_bytes())
         key = digest.hexdigest()[:32]
-        destination = self.root / key / ("model.glb" if settings["format"] == "glb" else "model.zip")
+        base = Path(root) if root is not None else self.root
+        destination = base / key / ("model.glb" if settings["format"] == "glb" else "model.zip")
         with self.lock:
             existing = self.jobs.get(key)
             if existing and existing.status not in ("error", "cancelled"):

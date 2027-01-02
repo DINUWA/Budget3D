@@ -26,6 +26,7 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 import subprocess
+import time
 import uuid
 import random
 import re
@@ -63,6 +64,7 @@ app.add_middleware(
 
 OUTPUTS_DIR = storage.OUTPUTS
 UPLOADS_DIR = storage.UPLOADS
+PROJECTS_DIR = storage.PROJECTS
 JOBS: dict[str, pipeline_mod.Job] = {}
 EXPORTS = ExportManager(OUTPUTS_DIR / "exports")
 
@@ -80,12 +82,119 @@ ASSET_MEDIA_TYPES = {
 }
 
 
-def _safe_asset_path(scope: str, filename: str) -> Path:
+PROJECT_META_FILE = "project.json"
+PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+
+
+def _slugify_project_name(name: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-_").lower()[:48]
+    return slug or "project"
+
+
+def _project_dir(project_id: str, *, must_exist: bool = True) -> Path:
+    if not project_id or not PROJECT_ID_RE.match(project_id) or ".." in project_id:
+        raise HTTPException(400, "Invalid project ID")
+    base = PROJECTS_DIR.resolve()
+    target = (base / project_id).resolve()
+    if target.parent != base:
+        raise HTTPException(400, "Invalid project path")
+    if must_exist and not target.is_dir():
+        raise HTTPException(404, "Project not found")
+    return target
+
+
+def _resolve_storage_dirs(project_id: str | None) -> tuple[Path, Path, str | None]:
+    if not project_id:
+        return OUTPUTS_DIR, UPLOADS_DIR, None
+    proj_dir = _project_dir(project_id, must_exist=True)
+    return proj_dir / "outputs", proj_dir / "uploads", proj_dir.name
+
+
+def _touch_project(project_id: str | None) -> None:
+    if not project_id:
+        return
+    try:
+        proj_dir = _project_dir(project_id, must_exist=True)
+        meta_path = proj_dir / PROJECT_META_FILE
+        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+        if not isinstance(meta, dict):
+            meta = {}
+        meta["id"] = proj_dir.name
+        meta.setdefault("name", proj_dir.name)
+        meta.setdefault("created_at", proj_dir.stat().st_ctime)
+        meta["updated_at"] = time.time()
+        meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    except (HTTPException, OSError, ValueError):
+        pass
+
+
+def _asset_file_url(scope: str, filename: str, project_id: str | None = None) -> str:
+    if project_id:
+        return f"/api/projects/{project_id}/assets/file/{scope}/{filename}"
+    return f"/api/assets/file/{scope}/{filename}"
+
+
+def _find_preview_image(
+    scope: str,
+    path: Path,
+    project_id: str | None = None,
+) -> str | None:
+    preview = path.with_name(f"{path.stem}_preview.png")
+    if preview.is_file():
+        return _asset_file_url(scope, preview.name, project_id)
+    return None
+
+
+def _read_project_entry(proj_dir: Path) -> dict | None:
+    if not proj_dir.is_dir():
+        return None
+    meta_path = proj_dir / PROJECT_META_FILE
+    meta = {}
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except (ValueError, OSError):
+            meta = {}
+    stat = proj_dir.stat()
+    out_dir = proj_dir / "outputs"
+    up_dir = proj_dir / "uploads"
+    assets = _list_assets_in(out_dir, up_dir, project_id=proj_dir.name, register_jobs=False)
+    thumb_url = None
+    for a in assets:
+        if a.get("preview_url"):
+            thumb_url = a["preview_url"]
+            break
+        if a["type"] == "image":
+            thumb_url = a["url"]
+            break
+        if a.get("input_image_url"):
+            thumb_url = a["input_image_url"]
+            break
+    latest_asset_ts = assets[0]["created_at"] if assets else 0
+    updated_at = max(float(meta.get("updated_at") or 0), float(stat.st_mtime), float(latest_asset_ts))
+    return {
+        "id": proj_dir.name,
+        "name": str(meta.get("name") or proj_dir.name),
+        "created_at": float(meta.get("created_at") or stat.st_ctime),
+        "updated_at": updated_at,
+        "path": str(proj_dir),
+        "asset_count": len(assets),
+        "mesh_count": sum(1 for a in assets if a["type"] == "mesh"),
+        "splat_count": sum(1 for a in assets if a["type"] == "splat"),
+        "image_count": sum(1 for a in assets if a["type"] == "image"),
+        "thumbnail_url": thumb_url,
+    }
+
+
+def _safe_asset_path(scope: str, filename: str, project_id: str | None = None) -> Path:
     if scope not in ("outputs", "uploads"):
         raise HTTPException(404, "Unknown asset scope")
     if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
         raise HTTPException(400, "Invalid filename")
-    base = (OUTPUTS_DIR if scope == "outputs" else UPLOADS_DIR).resolve()
+    outputs_dir, uploads_dir, _ = _resolve_storage_dirs(project_id)
+    base = (outputs_dir if scope == "outputs" else uploads_dir).resolve()
     target = (base / filename).resolve()
     if target.parent != base:
         raise HTTPException(400, "Invalid asset path")
@@ -103,42 +212,65 @@ def _read_json_meta(path: Path) -> dict:
         return {}
 
 
-def _find_input_image(stem: str) -> str | None:
-    if UPLOADS_DIR.exists():
+def _find_input_image(
+    stem: str,
+    outputs_dir: Path | None = None,
+    uploads_dir: Path | None = None,
+    project_id: str | None = None,
+) -> str | None:
+    out_dir = outputs_dir or OUTPUTS_DIR
+    up_dir = uploads_dir or UPLOADS_DIR
+    if up_dir.exists():
         for ext in (".png", ".webp", ".jpg", ".jpeg"):
-            direct = UPLOADS_DIR / f"{stem}{ext}"
+            direct = up_dir / f"{stem}{ext}"
             if direct.is_file():
-                return f"/api/assets/file/uploads/{direct.name}"
-            front = UPLOADS_DIR / f"{stem}_front{ext}"
+                return _asset_file_url("uploads", direct.name, project_id)
+            front = up_dir / f"{stem}_front{ext}"
             if front.is_file():
-                return f"/api/assets/file/uploads/{front.name}"
-    if OUTPUTS_DIR.exists():
-        legacy = OUTPUTS_DIR / f"{stem}_input.png"
+                return _asset_file_url("uploads", front.name, project_id)
+    if out_dir.exists():
+        legacy = out_dir / f"{stem}_input.png"
         if legacy.is_file():
-            return f"/api/assets/file/outputs/{legacy.name}"
+            return _asset_file_url("outputs", legacy.name, project_id)
     return None
 
 
-def _build_asset_entry(scope: str, path: Path) -> dict | None:
+def _build_asset_entry(
+    scope: str,
+    path: Path,
+    outputs_dir: Path | None = None,
+    uploads_dir: Path | None = None,
+    project_id: str | None = None,
+) -> dict | None:
     ext = path.suffix.lower()
     if ext not in ASSET_MEDIA_TYPES:
         return None
     stat = path.stat()
     meta = _read_json_meta(path) if scope == "outputs" else {}
+    file_url = _asset_file_url(scope, path.name, project_id)
     if ext in ALLOWED_IMAGE_EXTS:
         asset_type = "image"
         engine = meta.get("engine", "upload")
-        job_id = path.stem if engine == "ideogram" else None
-        input_image_url = f"/api/assets/file/{scope}/{path.name}"
+        if meta.get("kind") == "grey_clay":
+            engine = "grey_clay"
+        job_id = path.stem if meta.get("engine") == "ideogram" else None
+        input_image_url = file_url
+        preview_url = file_url
     else:
         asset_type = "mesh" if ext == ".glb" else "splat"
         engine = meta.get("engine") or (
             "upload" if scope == "uploads" else ("budget3d" if ext == ".ply" else "trellis2")
         )
         job_id = path.stem if scope == "outputs" else (f"upload_{path.stem}" if ext == ".ply" else None)
-        input_image_url = _find_input_image(path.stem) if scope == "outputs" else None
+        input_image_url = (
+            _find_input_image(path.stem, outputs_dir, uploads_dir, project_id)
+            if scope == "outputs"
+            else None
+        )
+        preview_url = _find_preview_image(scope, path, project_id)
     return {
-        "id": f"{scope}:{path.name}",
+        "id": f"{project_id}:{scope}:{path.name}" if project_id else f"{scope}:{path.name}",
+        "project_id": project_id,
         "scope": scope,
         "filename": path.name,
         "name": path.stem,
@@ -148,27 +280,28 @@ def _build_asset_entry(scope: str, path: Path) -> dict | None:
         "job_id": job_id,
         "size_bytes": stat.st_size,
         "created_at": stat.st_mtime,
-        "url": f"/api/assets/file/{scope}/{path.name}",
+        "url": file_url,
+        "preview_url": preview_url,
         "input_image_url": input_image_url,
         "settings": meta,
     }
 
 
-def _restore_jobs() -> None:
-    """Re-register previously generated .ply results so they survive a restart.
-
-    Every outputs/*.ply becomes a finished job again. Mesh exports use a
-    separate cache keyed by source content, settings and exporter code.
-    """
-    for ply_path in sorted(OUTPUTS_DIR.glob("*.ply")):
+def _restore_jobs_from_dir(outputs_dir: Path, project_id: str | None = None) -> None:
+    if not outputs_dir.is_dir():
+        return
+    extra = {"_output_dir": str(outputs_dir)}
+    if project_id:
+        extra["_project_id"] = project_id
+    for ply_path in sorted(outputs_dir.glob("*.ply")):
         job_id = ply_path.stem
         if job_id in JOBS:
             continue
-        job = pipeline_mod.Job(job_id=job_id, params={"restored": True})
+        job = pipeline_mod.Job(job_id=job_id, params={"restored": True, **extra})
         job.status = "done"
         job.output_path = ply_path
         JOBS[job_id] = job
-    for glb_path in sorted(OUTPUTS_DIR.glob("*.glb")):
+    for glb_path in sorted(outputs_dir.glob("*.glb")):
         metadata = glb_path.with_suffix(".json")
         if not metadata.exists():
             continue
@@ -178,9 +311,18 @@ def _restore_jobs() -> None:
             continue
         if params.get("engine") not in GLB_ENGINES:
             continue
-        job = pipeline_mod.Job(job_id=glb_path.stem, params=params)
+        job = pipeline_mod.Job(job_id=glb_path.stem, params={**params, **extra})
         job.status, job.progress, job.output_path = "done", 1.0, glb_path
         JOBS[job.job_id] = job
+
+
+def _restore_jobs() -> None:
+    """Re-register previously generated results from root and project folders."""
+    _restore_jobs_from_dir(OUTPUTS_DIR, project_id=None)
+    if PROJECTS_DIR.is_dir():
+        for proj_dir in sorted(PROJECTS_DIR.iterdir()):
+            if proj_dir.is_dir() and PROJECT_ID_RE.match(proj_dir.name):
+                _restore_jobs_from_dir(proj_dir / "outputs", project_id=proj_dir.name)
 
 
 @app.on_event("startup")
@@ -292,7 +434,9 @@ def generate(
     remove_bg: bool = Form(False),
     smooth_normals: bool = Form(True),
     clean_surface: bool = Form(True),
+    project_id: str | None = Form(None),
 ):
+    outputs_dir, uploads_dir, resolved_project = _resolve_storage_dirs(project_id)
     g = gpu_mod.gpu_info()
     plan = engine_plans(g)[engine]
     if not plan["enabled"]:
@@ -361,8 +505,12 @@ def generate(
         params.update(precision=plan["precision"], sequential=plan["sequential"],
                       cpu_encoder=plan["cpu_encoder"])
     job_id = uuid.uuid4().hex[:12]
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    extra_params = {"_output_dir": str(OUTPUTS_DIR)}
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    extra_params = {"_output_dir": str(outputs_dir), "_uploads_dir": str(uploads_dir)}
+    if resolved_project:
+        extra_params["_project_id"] = resolved_project
+        _touch_project(resolved_project)
 
     if engine == "pixal3d_multiview":
         uploads = {name: up for name, up in (("front", front), ("left", left), ("back", back), ("right", right))
@@ -372,7 +520,7 @@ def generate(
         view_paths = {}
         for name, up in uploads.items():
             ext = Path(up.filename or f"{name}.png").suffix or ".png"
-            dest = UPLOADS_DIR / f"{job_id}_{name}{ext}"
+            dest = uploads_dir / f"{job_id}_{name}{ext}"
             with dest.open("wb") as f:
                 shutil.copyfileobj(up.file, f)
             view_paths[name] = str(dest)
@@ -382,7 +530,7 @@ def generate(
         if image is None:
             raise HTTPException(422, "image file is required")
         ext = Path(image.filename or "image.png").suffix or ".png"
-        image_path = UPLOADS_DIR / f"{job_id}{ext}"
+        image_path = uploads_dir / f"{job_id}{ext}"
         with image_path.open("wb") as f:
             shutil.copyfileobj(image.file, f)
         extra_params["image_path"] = str(image_path)
@@ -403,7 +551,9 @@ def generate_texture(
     texture_size: int = Form(2048),
     steps: int = Form(4, ge=1, le=25),
     seed: int | None = Form(None, ge=0, le=2147483647),
+    project_id: str | None = Form(None),
 ):
+    outputs_dir, uploads_dir, resolved_project = _resolve_storage_dirs(project_id)
     ext = Path(image.filename or "").suffix.lower()
     if ext not in ALLOWED_IMAGE_EXTS or Path(mesh.filename or "").suffix.lower() != ".glb":
         raise HTTPException(400, "Select a GLB mesh and a PNG, JPEG or WebP reference.")
@@ -417,11 +567,16 @@ def generate_texture(
     if missing:
         raise HTTPException(503, f"UltraTex is missing {missing[0]}")
     job_id = uuid.uuid4().hex[:12]
+    extra = {"_output_dir": str(outputs_dir), "_uploads_dir": str(uploads_dir)}
+    if resolved_project:
+        extra["_project_id"] = resolved_project
+        _touch_project(resolved_project)
     job = pipeline_mod.Job(job_id, dict(engine="ultratex", texture_size=texture_size,
-                                        steps=steps, seed=random.randrange(2**31) if seed is None else seed))
-    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(dir=OUTPUTS_DIR, prefix=".ultratex-"))
+                                        steps=steps, seed=random.randrange(2**31) if seed is None else seed,
+                                        **extra))
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(dir=outputs_dir, prefix=".ultratex-"))
     try:
         inputs = work / "input"
         (inputs / "3d").mkdir(parents=True)
@@ -458,7 +613,9 @@ def refine_mesh(
     clean_coarse: bool = Form(False),
     smooth_normals: bool = Form(True),
     remove_bg: bool = Form(True),
+    project_id: str | None = Form(None),
 ):
+    outputs_dir, uploads_dir, resolved_project = _resolve_storage_dirs(project_id)
     g = gpu_mod.gpu_info()
     plan = engine_plans(g)["direct3d_v3"]
     if not plan["enabled"]:
@@ -485,8 +642,9 @@ def refine_mesh(
         seed = random.randint(0, 2_147_483_647)
 
     job_id = uuid.uuid4().hex[:12]
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    refine_inputs = UPLOADS_DIR / "refine_inputs"
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    refine_inputs = uploads_dir / "refine_inputs"
     refine_inputs.mkdir(parents=True, exist_ok=True)
 
     coarse_name = Path(mesh.filename or "coarse.glb").name
@@ -500,7 +658,7 @@ def refine_mesh(
 
     color_path: Path | None = None
     if effective_color is not None:
-        color_path = UPLOADS_DIR / f"{job_id}{_safe_img_ext(effective_color)}"
+        color_path = uploads_dir / f"{job_id}{_safe_img_ext(effective_color)}"
         with color_path.open("wb") as handle:
             shutil.copyfileobj(effective_color.file, handle)
 
@@ -509,7 +667,7 @@ def refine_mesh(
         clay_ext = _safe_img_ext(clay_image)
         if color_path is None:
             # No color image supplied: store clay preview as the job's input thumbnail as well.
-            clay_path = UPLOADS_DIR / f"{job_id}{clay_ext}"
+            clay_path = uploads_dir / f"{job_id}{clay_ext}"
         else:
             clay_path = refine_inputs / f"{job_id}_clay{clay_ext}"
         with clay_path.open("wb") as handle:
@@ -539,12 +697,16 @@ def refine_mesh(
         "refinement_image_source": "clay" if clay_image is not None else "color",
     }
     extra_params = {
-        "_output_dir": str(OUTPUTS_DIR),
+        "_output_dir": str(outputs_dir),
+        "_uploads_dir": str(uploads_dir),
         "coarse_mesh_path": str(coarse_path),
         "image_path": str(refinement_image_path),
         "color_image_path": str(color_path) if color_path is not None else None,
         "clay_image_path": str(clay_path) if clay_path is not None else None,
     }
+    if resolved_project:
+        extra_params["_project_id"] = resolved_project
+        _touch_project(resolved_project)
     job = pipeline_mod.Job(job_id=job_id, params={**params, **extra_params})
     JOBS[job_id] = job
     direct3d.start_job(job)
@@ -576,18 +738,32 @@ def generate_image(
     height: int = Form(512),
     seed: int | None = Form(None, ge=0, le=2**32 - 1),
     magic_prompt: bool = Form(False),
+    project_id: str | None = Form(None),
 ):
+    outputs_dir, _, resolved_project = _resolve_storage_dirs(project_id)
     if (width, height) not in {(512, 512), (640, 384), (384, 640)}:
         raise HTTPException(422, "Choose a supported Image Gen canvas size.")
     params = {**_image_settings(prompt, seed, magic_prompt), "width": width, "height": height,
-              "_save_asset": True}
+              "_save_asset": True, "_output_dir": str(outputs_dir)}
+    if resolved_project:
+        params["_project_id"] = resolved_project
+        _touch_project(resolved_project)
+    outputs_dir.mkdir(parents=True, exist_ok=True)
     job_id = uuid.uuid4().hex[:12]
     job = JOBS[job_id] = pipeline_mod.Job(job_id=job_id, params=params)
-    ideogram.start_job(job, OUTPUTS_DIR / f"{job_id}.png")
+    ideogram.start_job(job, outputs_dir / f"{job_id}.png")
     return {"job_id": job_id}
 
 
-def _prepare_grey_clay_job(image: UploadFile, prompt: str, magic_prompt: bool, temp_dir: Path) -> tuple[str, pipeline_mod.Job, Path]:
+def _prepare_grey_clay_job(
+    image: UploadFile,
+    prompt: str,
+    magic_prompt: bool,
+    temp_dir: Path,
+    *,
+    save_dir: Path | None = None,
+    project_id: str | None = None,
+) -> tuple[str, pipeline_mod.Job, Path]:
     params = _image_settings(prompt, None, magic_prompt)
     ext = Path(image.filename or "").suffix.lower()
     if ext not in ALLOWED_IMAGE_EXTS:
@@ -599,7 +775,17 @@ def _prepare_grey_clay_job(image: UploadFile, prompt: str, magic_prompt: bool, t
     with reference.open("wb") as target:
         shutil.copyfileobj(image.file, target)
     params.update(width=512, height=512, max_side=768, _image_path=str(reference))
-    output = temp_dir / "grey_clay.png"
+    if save_dir is not None:
+        save_dir.mkdir(parents=True, exist_ok=True)
+        params["kind"] = "grey_clay"
+        params["_save_asset"] = True
+        params["_output_dir"] = str(save_dir)
+        if project_id:
+            params["_project_id"] = project_id
+            _touch_project(project_id)
+        output = save_dir / f"{job_id}.png"
+    else:
+        output = temp_dir / "grey_clay.png"
     job = JOBS[job_id] = pipeline_mod.Job(job_id=job_id, params=params)
     return job_id, job, output
 
@@ -609,10 +795,16 @@ def generate_grey_clay_image(
     image: UploadFile = File(...),
     prompt: str = Form(direct3d.GREY_CLAY_PROMPT),
     magic_prompt: bool = Form(False),
+    project_id: str | None = Form(None),
 ):
-    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="grey-clay-", dir=OUTPUTS_DIR) as temp:
-        job_id, job, output = _prepare_grey_clay_job(image, prompt, magic_prompt, Path(temp))
+    outputs_dir, _, resolved_project = _resolve_storage_dirs(project_id)
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    save_dir = outputs_dir if resolved_project else None
+    with tempfile.TemporaryDirectory(prefix="grey-clay-", dir=outputs_dir) as temp:
+        job_id, job, output = _prepare_grey_clay_job(
+            image, prompt, magic_prompt, Path(temp),
+            save_dir=save_dir, project_id=resolved_project,
+        )
         try:
             ideogram.run(job, output)
             if job.status != "done":
@@ -627,11 +819,17 @@ def start_grey_clay_image(
     image: UploadFile = File(...),
     prompt: str = Form(direct3d.GREY_CLAY_PROMPT),
     magic_prompt: bool = Form(False),
+    project_id: str | None = Form(None),
 ):
-    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-    temp_dir = Path(tempfile.mkdtemp(prefix="grey-clay-", dir=OUTPUTS_DIR))
+    outputs_dir, _, resolved_project = _resolve_storage_dirs(project_id)
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    save_dir = outputs_dir if resolved_project else None
+    temp_dir = Path(tempfile.mkdtemp(prefix="grey-clay-", dir=outputs_dir))
     try:
-        job_id, job, output = _prepare_grey_clay_job(image, prompt, magic_prompt, temp_dir)
+        job_id, job, output = _prepare_grey_clay_job(
+            image, prompt, magic_prompt, temp_dir,
+            save_dir=save_dir, project_id=resolved_project,
+        )
     except Exception:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
@@ -703,8 +901,13 @@ def start_export(request: ExportRequest):
         raise HTTPException(409, "Generation is not finished")
     if job.params.get("engine") in GLB_ENGINES:
         raise HTTPException(400, "This engine already produces a GLB mesh. Download it from the preview.")
+    export_root = None
+    proj_id = job.params.get("_project_id")
+    if proj_id:
+        proj_out, _, _ = _resolve_storage_dirs(proj_id)
+        export_root = proj_out / "exports"
     try:
-        export = EXPORTS.start(job.output_path, request.model_dump(exclude={"job_id"}))
+        export = EXPORTS.start(job.output_path, request.model_dump(exclude={"job_id"}), root=export_root)
     except (ValueError, OSError) as exc:
         raise HTTPException(400, str(exc))
     return export.snapshot()
@@ -756,42 +959,184 @@ def result_mesh(job_id: str, ext: str):
     raise HTTPException(410, "Use the Mesh Export panel to build a textured GLB or OBJ package.")
 
 
-def _register_ply_job(job_id: str, path: Path, restored: bool = True) -> None:
+def _register_ply_job(job_id: str, path: Path, restored: bool = True, project_id: str | None = None) -> None:
     if job_id in JOBS:
         return
-    job = pipeline_mod.Job(job_id=job_id, params={"restored": restored, "engine": "budget3d"})
+    params = {"restored": restored, "engine": "budget3d", "_output_dir": str(path.parent)}
+    if project_id:
+        params["_project_id"] = project_id
+    job = pipeline_mod.Job(job_id=job_id, params=params)
     job.status = "done"
     job.progress = 1.0
     job.output_path = path
     JOBS[job_id] = job
 
 
-@app.get("/api/assets")
-def list_assets():
-    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+def _is_job_input_upload(stem: str, output_model_stems: set[str]) -> bool:
+    if stem in output_model_stems:
+        return True
+    for suffix in ("_front", "_left", "_back", "_right", "_clay"):
+        if stem.endswith(suffix) and stem[: -len(suffix)] in output_model_stems:
+            return True
+    return False
+
+
+def _list_assets_in(
+    outputs_dir: Path,
+    uploads_dir: Path,
+    project_id: str | None = None,
+    *,
+    register_jobs: bool = True,
+) -> list[dict]:
     assets = []
-    for path in OUTPUTS_DIR.iterdir():
-        if path.is_file() and path.suffix.lower() in (ALLOWED_MODEL_EXTS | ALLOWED_IMAGE_EXTS):
-            if path.suffix.lower() == ".ply":
-                _register_ply_job(path.stem, path)
-            entry = _build_asset_entry("outputs", path)
+    output_model_stems: set[str] = set()
+    if outputs_dir.is_dir():
+        for path in outputs_dir.iterdir():
+            if path.is_file() and path.suffix.lower() in ALLOWED_MODEL_EXTS:
+                output_model_stems.add(path.stem)
+        for path in outputs_dir.iterdir():
+            if not path.is_file():
+                continue
+            ext = path.suffix.lower()
+            if ext not in (ALLOWED_MODEL_EXTS | ALLOWED_IMAGE_EXTS):
+                continue
+            if ext in ALLOWED_IMAGE_EXTS:
+                if path.name.endswith("_preview.png"):
+                    continue
+                if path.name.endswith("_input.png") and path.stem[: -len("_input")] in output_model_stems:
+                    continue
+            if register_jobs and ext == ".ply":
+                _register_ply_job(path.stem, path, project_id=project_id)
+            entry = _build_asset_entry("outputs", path, outputs_dir, uploads_dir, project_id)
             if entry:
                 assets.append(entry)
-    for path in UPLOADS_DIR.iterdir():
-        if path.is_file() and path.suffix.lower() in (ALLOWED_IMAGE_EXTS | ALLOWED_MODEL_EXTS):
-            if path.suffix.lower() == ".ply":
-                _register_ply_job(f"upload_{path.stem}", path)
-            entry = _build_asset_entry("uploads", path)
+    if uploads_dir.is_dir():
+        for path in uploads_dir.iterdir():
+            if not path.is_file():
+                continue
+            ext = path.suffix.lower()
+            if ext not in (ALLOWED_IMAGE_EXTS | ALLOWED_MODEL_EXTS):
+                continue
+            if ext in ALLOWED_IMAGE_EXTS:
+                if path.name.endswith("_preview.png"):
+                    continue
+                if _is_job_input_upload(path.stem, output_model_stems):
+                    continue
+            if register_jobs and ext == ".ply":
+                _register_ply_job(f"upload_{path.stem}", path, project_id=project_id)
+            entry = _build_asset_entry("uploads", path, outputs_dir, uploads_dir, project_id)
             if entry:
                 assets.append(entry)
     assets.sort(key=lambda item: item["created_at"], reverse=True)
-    return {"assets": assets}
+    return assets
+
+
+class ProjectCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+
+
+@app.get("/api/projects")
+def list_projects():
+    PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+    projects = []
+    for proj_dir in PROJECTS_DIR.iterdir():
+        if proj_dir.is_dir() and PROJECT_ID_RE.match(proj_dir.name):
+            entry = _read_project_entry(proj_dir)
+            if entry:
+                projects.append(entry)
+    projects.sort(key=lambda item: (item["updated_at"], item["created_at"]), reverse=True)
+    return {"projects": projects}
+
+
+@app.post("/api/projects")
+def create_project(req: ProjectCreateRequest):
+    name = req.name.strip()
+    if not name:
+        raise HTTPException(422, "Enter a project name.")
+    PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+    base_slug = _slugify_project_name(name)
+    project_id = base_slug
+    if (PROJECTS_DIR / project_id).exists():
+        project_id = f"{base_slug}-{uuid.uuid4().hex[:6]}"
+    proj_dir = _project_dir(project_id, must_exist=False)
+    (proj_dir / "outputs").mkdir(parents=True, exist_ok=True)
+    (proj_dir / "uploads").mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    meta = {
+        "id": project_id,
+        "name": name,
+        "created_at": now,
+        "updated_at": now,
+    }
+    (proj_dir / PROJECT_META_FILE).write_text(
+        json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return {"project": _read_project_entry(proj_dir)}
+
+
+@app.patch("/api/projects/{project_id}")
+def rename_project(project_id: str, req: ProjectUpdateRequest):
+    name = req.name.strip()
+    if not name:
+        raise HTTPException(422, "Enter a project name.")
+    proj_dir = _project_dir(project_id, must_exist=True)
+    meta_path = proj_dir / PROJECT_META_FILE
+    meta = {}
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except (ValueError, OSError):
+            meta = {}
+    meta["id"] = proj_dir.name
+    meta["name"] = name
+    meta.setdefault("created_at", proj_dir.stat().st_ctime)
+    meta["updated_at"] = time.time()
+    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    return {"project": _read_project_entry(proj_dir)}
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: str):
+    proj_dir = _project_dir(project_id, must_exist=True)
+    active = [
+        j for j in JOBS.values()
+        if j.params.get("_project_id") == proj_dir.name
+        and j.status not in ("done", "error", "cancelled")
+    ]
+    if active:
+        raise HTTPException(409, "Wait for active jobs in this project to finish before deleting.")
+    for job_id in [k for k, j in JOBS.items() if j.params.get("_project_id") == proj_dir.name]:
+        JOBS.pop(job_id, None)
+    shutil.rmtree(proj_dir)
+    return {"ok": True}
+
+
+@app.get("/api/assets")
+def list_assets(project_id: str | None = None):
+    outputs_dir, uploads_dir, resolved_project = _resolve_storage_dirs(project_id)
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    return {"assets": _list_assets_in(outputs_dir, uploads_dir, project_id=resolved_project)}
+
+
+@app.get("/api/projects/{project_id}/assets/file/{scope}/{filename}")
+def get_project_asset_file(project_id: str, scope: str, filename: str):
+    target = _safe_asset_path(scope, filename, project_id=project_id)
+    if not target.is_file():
+        raise HTTPException(404, "Asset not found")
+    media_type = ASSET_MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream")
+    return FileResponse(target, media_type=media_type, filename=target.name)
 
 
 @app.get("/api/assets/file/{scope}/{filename}")
-def get_asset_file(scope: str, filename: str):
-    target = _safe_asset_path(scope, filename)
+def get_asset_file(scope: str, filename: str, project_id: str | None = None):
+    target = _safe_asset_path(scope, filename, project_id=project_id)
     if not target.is_file():
         raise HTTPException(404, "Asset not found")
     media_type = ASSET_MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream")
@@ -799,30 +1144,76 @@ def get_asset_file(scope: str, filename: str):
 
 
 @app.post("/api/assets/upload")
-def upload_asset(file: UploadFile = File(...)):
+def upload_asset(file: UploadFile = File(...), project_id: str | None = Form(None)):
+    outputs_dir, uploads_dir, resolved_project = _resolve_storage_dirs(project_id)
     orig_name = Path(file.filename or "asset.png").name
     ext = Path(orig_name).suffix.lower()
     if ext not in (ALLOWED_IMAGE_EXTS | ALLOWED_MODEL_EXTS):
         raise HTTPException(422, f"Unsupported asset format: {ext}")
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(orig_name).stem).strip("._") or "asset"
     dest_name = f"{stem[:40]}_{uuid.uuid4().hex[:6]}{ext}"
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    dest = UPLOADS_DIR / dest_name
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    dest = uploads_dir / dest_name
     with dest.open("wb") as handle:
         shutil.copyfileobj(file.file, handle)
     if ext == ".ply":
-        _register_ply_job(f"upload_{dest.stem}", dest, restored=False)
-    entry = _build_asset_entry("uploads", dest)
+        _register_ply_job(f"upload_{dest.stem}", dest, restored=False, project_id=resolved_project)
+    _touch_project(resolved_project)
+    entry = _build_asset_entry("uploads", dest, outputs_dir, uploads_dir, resolved_project)
     return {"asset": entry}
 
 
-@app.delete("/api/assets/{scope}/{filename}")
-def delete_asset(scope: str, filename: str):
-    target = _safe_asset_path(scope, filename)
+def _save_asset_thumbnail(
+    scope: str,
+    filename: str,
+    file: UploadFile,
+    project_id: str | None = None,
+) -> dict:
+    target = _safe_asset_path(scope, filename, project_id=project_id)
+    if not target.is_file() or target.suffix.lower() not in ALLOWED_MODEL_EXTS:
+        raise HTTPException(404, "3D asset not found")
+    data = file.file.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(413, "Thumbnail image is too large")
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(422, "Thumbnail must be a valid PNG image")
+    preview = target.with_name(f"{target.stem}_preview.png")
+    tmp = preview.with_suffix(".png.tmp")
+    tmp.write_bytes(data)
+    tmp.replace(preview)
+    return {"preview_url": _asset_file_url(scope, preview.name, project_id)}
+
+
+@app.post("/api/projects/{project_id}/assets/{scope}/{filename}/thumbnail")
+def upload_project_asset_thumbnail(
+    project_id: str,
+    scope: str,
+    filename: str,
+    file: UploadFile = File(...),
+):
+    return _save_asset_thumbnail(scope, filename, file, project_id=project_id)
+
+
+@app.post("/api/assets/{scope}/{filename}/thumbnail")
+def upload_asset_thumbnail(
+    scope: str,
+    filename: str,
+    file: UploadFile = File(...),
+    project_id: str | None = None,
+):
+    return _save_asset_thumbnail(scope, filename, file, project_id=project_id)
+
+
+def _delete_asset_file(scope: str, filename: str, project_id: str | None = None) -> dict:
+    target = _safe_asset_path(scope, filename, project_id=project_id)
     if not target.is_file():
         raise HTTPException(404, "Asset not found")
     stem = target.stem
+    ext = target.suffix.lower()
     target.unlink()
+    if ext in ALLOWED_MODEL_EXTS:
+        preview = target.with_name(f"{stem}_preview.png")
+        preview.unlink(missing_ok=True)
     if scope == "outputs":
         for sibling_ext in (".json", ".log"):
             sibling = target.with_suffix(sibling_ext)
@@ -831,7 +1222,18 @@ def delete_asset(scope: str, filename: str):
         JOBS.pop(stem, None)
     else:
         JOBS.pop(f"upload_{stem}", None)
+    _touch_project(project_id)
     return {"ok": True}
+
+
+@app.delete("/api/projects/{project_id}/assets/{scope}/{filename}")
+def delete_project_asset(project_id: str, scope: str, filename: str):
+    return _delete_asset_file(scope, filename, project_id=project_id)
+
+
+@app.delete("/api/assets/{scope}/{filename}")
+def delete_asset(scope: str, filename: str, project_id: str | None = None):
+    return _delete_asset_file(scope, filename, project_id=project_id)
 
 
 @app.get("/api/models")

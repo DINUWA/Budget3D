@@ -8,16 +8,64 @@ export function assetUrl(pathOrUrl) {
   return `${API}${pathOrUrl.startsWith("/") ? "" : "/"}${pathOrUrl}`;
 }
 
-export async function listAssets() {
-  const r = await fetch(`${API}/api/assets`);
+export async function listProjects() {
+  const r = await fetch(`${API}/api/projects`);
+  if (!r.ok) throw new Error("Failed to load projects");
+  const data = await r.json();
+  return data.projects || [];
+}
+
+export async function createProject(name) {
+  const r = await fetch(`${API}/api/projects`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Failed to create project");
+  }
+  const data = await r.json();
+  return data.project;
+}
+
+export async function renameProject(projectId, name) {
+  const r = await fetch(`${API}/api/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Failed to rename project");
+  }
+  const data = await r.json();
+  return data.project;
+}
+
+export async function deleteProject(projectId) {
+  const r = await fetch(`${API}/api/projects/${encodeURIComponent(projectId)}`, {
+    method: "DELETE",
+  });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Failed to delete project");
+  }
+  return r.json();
+}
+
+export async function listAssets(projectId = null) {
+  const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+  const r = await fetch(`${API}/api/assets${query}`);
   if (!r.ok) throw new Error("Failed to load cached assets");
   const data = await r.json();
   return data.assets || [];
 }
 
-export async function uploadAsset(file) {
+export async function uploadAsset(file, projectId = null) {
   const form = new FormData();
   form.append("file", file);
+  if (projectId) form.append("project_id", projectId);
   const r = await fetch(`${API}/api/assets/upload`, { method: "POST", body: form });
   if (!r.ok) {
     const e = await r.json().catch(() => ({}));
@@ -27,13 +75,30 @@ export async function uploadAsset(file) {
   return data.asset;
 }
 
-export async function deleteAsset(scope, filename) {
-  const r = await fetch(`${API}/api/assets/${encodeURIComponent(scope)}/${encodeURIComponent(filename)}`, {
+export async function deleteAsset(scope, filename, projectId = null) {
+  const url = projectId
+    ? `${API}/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(scope)}/${encodeURIComponent(filename)}`
+    : `${API}/api/assets/${encodeURIComponent(scope)}/${encodeURIComponent(filename)}`;
+  const r = await fetch(url, {
     method: "DELETE",
   });
   if (!r.ok) {
     const e = await r.json().catch(() => ({}));
     throw new Error(typeof e.detail === "string" ? e.detail : "Delete failed");
+  }
+  return r.json();
+}
+
+export async function uploadAssetThumbnail(scope, filename, blob, projectId = null) {
+  const form = new FormData();
+  form.append("file", blob, "preview.png");
+  const url = projectId
+    ? `${API}/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(scope)}/${encodeURIComponent(filename)}/thumbnail`
+    : `${API}/api/assets/${encodeURIComponent(scope)}/${encodeURIComponent(filename)}/thumbnail`;
+  const r = await fetch(url, { method: "POST", body: form });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Thumbnail upload failed");
   }
   return r.json();
 }
@@ -60,8 +125,9 @@ export async function getGpu() {
   return r.json();
 }
 
-export async function startGenerate(input, params) {
+export async function startGenerate(input, params, projectId = null) {
   const form = new FormData();
+  if (projectId) form.append("project_id", projectId);
   if (params.engine === "pixal3d_multiview") {
     for (const view of ["front", "left", "back", "right"]) {
       if (input?.[view]) form.append(view, input[view]);
@@ -97,8 +163,9 @@ export async function startGenerate(input, params) {
   return r.json();
 }
 
-export async function startTexture(mesh, image, settings) {
+export async function startTexture(mesh, image, settings, projectId = null) {
   const form = new FormData();
+  if (projectId) form.append("project_id", projectId);
   form.append("mesh", mesh);
   form.append("image", image);
   for (const [key, value] of Object.entries(settings)) {
@@ -110,8 +177,9 @@ export async function startTexture(mesh, image, settings) {
   return result;
 }
 
-export async function startRefine(meshFile, colorImageFile, clayImageFile, params) {
+export async function startRefine(meshFile, colorImageFile, clayImageFile, params, projectId = null) {
   const form = new FormData();
+  if (projectId) form.append("project_id", projectId);
   form.append("mesh", meshFile);
   if (colorImageFile) form.append("color_image", colorImageFile);
   if (clayImageFile) form.append("clay_image", clayImageFile);
@@ -144,8 +212,9 @@ export async function startRefine(meshFile, colorImageFile, clayImageFile, param
   return r.json();
 }
 
-export async function startImageGenerate(prompt, width, height, magicPrompt) {
+export async function startImageGenerate(prompt, width, height, magicPrompt, projectId = null) {
   const form = new FormData();
+  if (projectId) form.append("project_id", projectId);
   form.append("prompt", prompt);
   form.append("width", width);
   form.append("height", height);
@@ -158,11 +227,12 @@ export async function startImageGenerate(prompt, width, height, magicPrompt) {
   return response.json();
 }
 
-export async function startGreyClay(colorImageFile, prompt, magicPrompt) {
+export async function startGreyClay(colorImageFile, prompt, magicPrompt, projectId = null) {
   const form = new FormData();
   form.append("image", colorImageFile);
   if (prompt) form.append("prompt", prompt);
   form.append("magic_prompt", Boolean(magicPrompt));
+  if (projectId) form.append("project_id", projectId);
   const r = await fetch(`${API}/api/refine/generate-clay/start`, { method: "POST", body: form });
   if (!r.ok) {
     const e = await r.json().catch(() => ({}));
@@ -180,11 +250,12 @@ export async function greyClayResult(jobId) {
   return r.blob();
 }
 
-export async function generateGreyClay(colorImageFile, prompt, magicPrompt) {
+export async function generateGreyClay(colorImageFile, prompt, magicPrompt, projectId = null) {
   const form = new FormData();
   form.append("image", colorImageFile);
   if (prompt) form.append("prompt", prompt);
   form.append("magic_prompt", Boolean(magicPrompt));
+  if (projectId) form.append("project_id", projectId);
   const r = await fetch(`${API}/api/refine/generate-clay`, { method: "POST", body: form });
   if (!r.ok) {
     const e = await r.json().catch(() => ({}));

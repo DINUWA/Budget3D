@@ -37,9 +37,37 @@ const TRANSLATIONS = {
     "settings.models.uninstallBlocked": "Uninstalling is temporarily disabled while a generation job is running.",
 
     // Asset Library
-    "assets.dragHint": "All cached assets appear here. Click to view, or drag into a generator step.",
+    "assets.dragHint": "Assets in this project appear here. Click to view, or drag into a generator step.",
     "assets.emptyFilter": "No assets match this filter.",
+    "assets.emptyProject": "This project folder is empty. Generate a model/image or upload an asset.",
     "assets.noSelectionDesc": "Select an item from the Assets tab to view its properties.",
+
+    // Projects
+    "projects.title": "Projects",
+    "projects.newBtn": "New Project",
+    "projects.newShort": "New",
+    "projects.allProjects": "Projects",
+    "projects.createTitle": "Create New Project",
+    "projects.createDesc": "Create a dedicated folder for this project. Every generated model, texture, and image will be saved inside it.",
+    "projects.renameTitle": "Rename Project",
+    "projects.renameDesc": "Update the display name for this project folder.",
+    "projects.nameLabel": "Project Name",
+    "projects.namePlaceholder": "e.g. Cyberpunk Sword, Chair Props…",
+    "projects.nameRequired": "Please enter a project name.",
+    "projects.createConfirm": "Create Project",
+    "projects.renameConfirm": "Save Name",
+    "projects.cancel": "Cancel",
+    "projects.emptyTitle": "No Projects Yet",
+    "projects.emptyDesc": "Create a project folder and give it a name before generating any 3D models or images.",
+    "projects.createFirst": "Create First Project",
+    "projects.deleteConfirm": "Delete project \"{name}\" and ALL files inside its folder? This cannot be undone.",
+    "projects.savingTo": "Saving to project:",
+    "projects.requiredHint": "Create or select a project folder before generating.",
+    "projects.createToGenerate": "Create Project to Generate",
+    "projects.assetCount": "{count} assets",
+    "projects.assetCountOne": "1 asset",
+    "projects.renameAction": "Rename project",
+    "projects.deleteAction": "Delete project",
 
     // Category Settings Panel
     "placeholder.imageGen.desc":
@@ -145,9 +173,37 @@ const TRANSLATIONS = {
       "Generation job එකක් දැනට ක්‍රියාත්මක වන බැවින් uninstall කිරීම තාවකාලිකව අවහිර කර ඇත.",
 
     // Asset Library
-    "assets.dragHint": "සියලුම cached assets මෙහි ඇත. View කිරීමට click කරන්න, නැතහොත් generator step එකට drag කරන්න.",
+    "assets.dragHint": "මෙම project එකේ assets මෙහි පෙන්වයි. View කිරීමට click කරන්න, නැතහොත් generator step එකට drag කරන්න.",
     "assets.emptyFilter": "මෙම filter එකට assets නොමැත.",
+    "assets.emptyProject": "මෙම project folder එක හිස්ය. Model/image එකක් generate කරන්න හෝ asset එකක් upload කරන්න.",
     "assets.noSelectionDesc": "Properties බැලීමට Assets tab එකෙන් item එකක් select කරන්න.",
+
+    // Projects
+    "projects.title": "Projects",
+    "projects.newBtn": "New Project",
+    "projects.newShort": "New",
+    "projects.allProjects": "Projects",
+    "projects.createTitle": "අලුත් Project එකක් සාදන්න",
+    "projects.createDesc": "මෙම project එක සඳහා වෙනම folder එකක් සෑදේ. Generate කරන සියලුම models, textures සහ images එම folder එක තුළ save වේ.",
+    "projects.renameTitle": "Project නම වෙනස් කරන්න",
+    "projects.renameDesc": "මෙම project folder එකේ නම update කරන්න.",
+    "projects.nameLabel": "Project නම",
+    "projects.namePlaceholder": "උදා: Cyberpunk Sword, Chair Props…",
+    "projects.nameRequired": "කරුණාකර project නමක් ඇතුළත් කරන්න.",
+    "projects.createConfirm": "Project එක සාදන්න",
+    "projects.renameConfirm": "නම Save කරන්න",
+    "projects.cancel": "Cancel",
+    "projects.emptyTitle": "තවම Projects නොමැත",
+    "projects.emptyDesc": "ඕනෑම 3D model හෝ image generation එකක් කිරීමට පෙර නමක් දී project folder එකක් සාදාගන්න.",
+    "projects.createFirst": "පළමු Project එක සාදන්න",
+    "projects.deleteConfirm": "\"{name}\" project එක සහ එම folder එක තුළ ඇති සියලුම files delete කරන්නද? මෙය නැවත ලබාගත නොහැක.",
+    "projects.savingTo": "Save වන project එක:",
+    "projects.requiredHint": "Generation කිරීමට පෙර project folder එකක් සාදන්න හෝ තෝරන්න.",
+    "projects.createToGenerate": "Project එකක් සාදා Generate කරන්න",
+    "projects.assetCount": "assets {count}",
+    "projects.assetCountOne": "asset 1",
+    "projects.renameAction": "Project නම වෙනස් කරන්න",
+    "projects.deleteAction": "Project එක delete කරන්න",
 
     // Category Settings Panel
     "placeholder.imageGen.desc":

@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import DropZone from "./DropZone.jsx";
 import MeshDropZone from "./MeshDropZone.jsx";
 import MultiViewDropZone from "./MultiViewDropZone.jsx";
-import { SparkleIcon } from "./Icons.jsx";
+import { FolderAssetsIcon, SparkleIcon } from "./Icons.jsx";
 import { GREY_CLAY_PROMPT } from "../constants/clayPrompt.js";
 import { useLanguage } from "../i18n.jsx";
 
@@ -144,6 +144,8 @@ export default function CategorySettingsPanel({
   hasInput,
   isGenerating,
   onGenerate,
+  activeProject,
+  onOpenCreateProject,
 }) {
   const { t } = useLanguage();
   const engines = backend?.engines;
@@ -928,35 +930,59 @@ export default function CategorySettingsPanel({
 
         <div className="settings-footer">
           {meshError && <div role="alert" className="inline-alert bad">{meshError}</div>}
-          <button
-            type="button"
-            className="btn-cosmic"
-            disabled={generateDisabled}
-            onClick={onGenerate}
-          >
-            <SparkleIcon size={16} />
-            {isGenerating
-              ? isRefine
-                ? "Refining…"
-                : "Generating…"
-              : isTexture
-                ? "Generate Texture"
-              : isImageGen
-                ? "Generate Image"
-                : !hasInput
+          {activeProject ? (
+            <div className="active-project-footer-chip" title={activeProject.path || activeProject.id}>
+              <FolderAssetsIcon size={12} />
+              <span>
+                {t("projects.savingTo")} <strong>{activeProject.name}</strong>
+              </span>
+            </div>
+          ) : (
+            <div className="inline-alert warn" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <FolderAssetsIcon size={13} />
+              <span>{t("projects.requiredHint")}</span>
+            </div>
+          )}
+          {!activeProject ? (
+            <button
+              type="button"
+              className="btn-cosmic"
+              onClick={onOpenCreateProject}
+            >
+              <FolderAssetsIcon size={15} />
+              {t("projects.createToGenerate")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn-cosmic"
+              disabled={generateDisabled}
+              onClick={onGenerate}
+            >
+              <SparkleIcon size={16} />
+              {isGenerating
                 ? isRefine
-                  ? !refineMeshFile
-                    ? t("generate.missing.coarseMesh")
-                    : t("generate.missing.colorOrClay")
-                  : isMultiView
-                    ? t("generate.missing.multiView")
-                    : t("generate.missing.image")
-                : isRefine
-                  ? "Refine 3D Mesh"
-                  : isMesh
-                    ? "Generate Mesh Model"
-                    : "Generate 3DGS Model"}
-          </button>
+                  ? "Refining…"
+                  : "Generating…"
+                : isTexture
+                  ? "Generate Texture"
+                : isImageGen
+                  ? "Generate Image"
+                  : !hasInput
+                  ? isRefine
+                    ? !refineMeshFile
+                      ? t("generate.missing.coarseMesh")
+                      : t("generate.missing.colorOrClay")
+                    : isMultiView
+                      ? t("generate.missing.multiView")
+                      : t("generate.missing.image")
+                  : isRefine
+                    ? "Refine 3D Mesh"
+                    : isMesh
+                      ? "Generate Mesh Model"
+                      : "Generate 3DGS Model"}
+            </button>
+          )}
         </div>
     </aside>
   );
